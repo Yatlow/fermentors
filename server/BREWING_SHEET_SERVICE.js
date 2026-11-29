@@ -1022,10 +1022,51 @@ function brewingSheetPrintPdf_(data) {
   }
 }
 
+// Rare, explicit deletion recovery: never use the shallow UI history cache.
+function brewingSheetResolvePrevious_(data) {
+  const tank = normalizeTankNumber(data.tankNumber);
+  const batch = parseBatchNumber(data.batchNumber);
+  if (!tank || batch === null || batch <= 0) throw new Error("Invalid recovery identity");
+  const candidates = performFullBrewFolderScan_().filter(function (candidate) {
+    return Number(candidate.batch) < batch && !/^\s*\[SANDBOX\]/i.test(String(candidate.fileName || ""));
+  }).sort(function (a, b) { return Number(b.batch) - Number(a.batch); });
+  for (let i = 0; i < candidates.length; i++) {
+    const candidate = candidates[i];
+    const file = DriveApp.getFileById(candidate.fileId);
+    if (file.isTrashed()) continue;
+    const brew = extractBrew(candidate.fileId);
+    if (!brew || !brew.tankNumber || parseBatchNumber(brew.batchNumber) !== Number(candidate.batch)) {
+      throw new Error("Cannot verify historical Sheet " + candidate.fileName);
+    }
+    if (!tankNumbersEqual(brew.tankNumber, tank) || !brew.brewDate) continue;
+    if (String(brew.tankStatus).trim().toUpperCase() !== "TRUE") {
+      throw new Error("Previous batch is not confirmed empty: " + brew.batchNumber);
+    }
+    const currentData = Object.assign({}, brew.currentData || {});
+    const packaging = readPackagingInfoFromSheet(brew.sheetUrl);
+    if (packaging) Object.keys(packaging).forEach(function (key) {
+      if (packaging[key] != null) currentData[key] = packaging[key];
+    });
+    return { source: "history", state: {
+      batchNumber: brew.batchNumber, beerStyle: brew.beerStyle,
+      brewDate: brew.brewDate, sheetUrl: brew.sheetUrl,
+      beerVolume: brew.beerVolume, startingPlato: brew.startingPlato,
+      currentData: currentData, cellarState: brew.cellarState
+    } };
+  }
+  // Do not equate absence in Drive (archival/permissions) with never used.
+  throw new Error("Previous batch could not be verified; deletion stopped before trashing the Sheet.");
+}
+
 function brewingSheetTrash_(data) {
   const fileId = brewingSheetAssertAllowedFile_(data.spreadsheetId || data.sheetUrl);
   const file = DriveApp.getFileById(fileId);
   file.setTrashed(true);
+  logToSheet("BREW_DELETE_TRASH " + JSON.stringify({
+    fileId: fileId, fileName: file.getName(),
+    tank: data.tankNumber || null, deletedBatch: data.batchNumber || null,
+    restoredBatch: data.restoredBatch || null, restoreSource: data.restoreSource || null
+  }));
 
   // The ACTION-5 candidate snapshot lives in ScriptProperties and can otherwise
   // keep a just-deleted Sheet visible to BrewSheetListHistory until the next

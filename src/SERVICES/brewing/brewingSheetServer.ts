@@ -123,12 +123,28 @@ export async function serverPrintBrewSheetPdf(input: {
   return unwrapAppsScriptResult(response, "יצירת PDF משולב לבישול נכשלה.");
 }
 
-export async function serverTrashBrewSheet(spreadsheetId: string) {
+export async function serverResolvePreviousBrew(tankNumber: string, batchNumber: string) {
+  const response = await callAppsScriptPost<AppsScriptEnvelope<{
+    source: "history"; state: Record<string, unknown>;
+  }>>({ action: "BrewSheetResolvePrevious", tankNumber, batchNumber }, { retries: 0, timeoutMs: 120000 });
+  return unwrapAppsScriptResult(response, "שחזור האצווה הקודמת נכשל.");
+}
+
+export async function serverBrewDeleteAudit(details: {
+  tankNumber: string; batchNumber: string; restoredBatch: string; restoreSource: string; result: string;
+}) {
+  return callAppsScriptPost<AppsScriptEnvelope<{ logged: boolean }>>({ action: "BrewDeleteAudit", ...details }, { retries: 0 });
+}
+
+export async function serverTrashBrewSheet(spreadsheetId: string, details?: {
+  tankNumber: string; batchNumber: string; restoredBatch: string; restoreSource: string;
+}) {
   const response = await callAppsScriptPost<
     AppsScriptEnvelope<{ spreadsheetId: string; trashed: boolean }>
   >({
     action: "BrewSheetTrash",
     spreadsheetId,
+    ...details,
   });
   return unwrapAppsScriptResult(response, "מחיקת Sheet הבישול נכשלה.");
 }

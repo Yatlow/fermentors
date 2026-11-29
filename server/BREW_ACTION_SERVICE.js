@@ -67,7 +67,8 @@ function brewActionService() {
   const action5Context = {
     pendingBrews: null,
     candidates: null,
-    brewExtractCache: {}
+    brewExtractCache: {},
+    activeBatches: action5ActiveBatches_(fermentors)
   };
 
   let action0Processed = 0;
@@ -351,14 +352,10 @@ function processAction5(
       fermentor.batchNumber
     );
 
-  if (currentBatch === null) {
-
-    Logger.log(
-      "ACTION 5 Tank " +
-      tankNumber +
-      ": invalid current batch."
-    );
-
+  // Missing history is safe only for an explicitly empty sanitized tank.
+  if (currentBatch === null && (String(fermentor.batchNumber || "").trim() ||
+    String(fermentor.sheetUrl || "").trim() || fermentor.tankStatus !== true)) {
+    Logger.log("ACTION 5 Tank " + tankNumber + ": invalid current batch.");
     return;
   }
 
@@ -372,13 +369,15 @@ function processAction5(
     tankNumber,
     currentBatch,
     fermentor.sheetUrl,
-    context.pendingBrews
+    (context.pendingBrews || []).filter(function (brew) {
+      return !context.activeBatches || !context.activeBatches.has(String(parseBatchNumber(brew.batchNumber)));
+    })
   );
   const fromPendingBrews = !!nextBrew;
 
   if (nextBrew) {
     Logger.log("ACTION 5: using pendingBrews for tank " + tankNumber + " -> batch " + nextBrew.batchNumber);
-  } else {
+  } else if (currentBatch !== null) {
     // Legacy/manual Sheets have no pendingBrews document. Only then pay for
     // Drive Changes + recursive folder discovery, once per execution.
     if (context.candidates === null) {
@@ -404,6 +403,8 @@ function processAction5(
     return;
   }
 
+  if (context.activeBatches && context.activeBatches.has(String(parseBatchNumber(nextBrew.batchNumber)))) return;
+
   // Upload the brew/history first, but deliberately suppress the helper's
   // legacy fermentor side effect. ACTION 5 owns the tank transition and commits
   // all tank fields in one Firestore PATCH below.
@@ -428,6 +429,11 @@ function processAction5(
       { skipFermentorUpdate: true }
     );
 
+  if (!uploadedBrew || parseBatchNumber(uploadedBrew.batchNumber) !== parseBatchNumber(nextBrew.batchNumber) ||
+      !tankNumbersEqual(uploadedBrew.tankNumber, tankNumber)) {
+    throw new Error("ACTION 5 candidate identity changed for tank " + tankNumber);
+  }
+
   // Bind recipe intent to this exact batch at the atomic tank transition.
   // Legacy/manual Sheets have no metadata and retain the old style fallback.
   uploadedBrew.dryHopRequired = typeof nextBrew.dryHopRequired === "boolean"
@@ -442,6 +448,7 @@ function processAction5(
     currentBatch
   );
   if (transitioned === false) return;
+  if (context.activeBatches) context.activeBatches.add(String(parseBatchNumber(nextBrew.batchNumber)));
 
   if (fromPendingBrews) {
     deleteConsumedPendingBrew_(nextBrew.batchNumber);
@@ -520,6 +527,17 @@ function deleteConsumedPendingBrew_(batchNumber) {
 }
 
 
+function action5ActiveBatches_(fermentors) {
+  const active = new Set();
+  (fermentors || []).forEach(function (entry) {
+    const tank = entry.data || entry;
+    const action = parseAction(tank.action);
+    const batch = parseBatchNumber(tank.batchNumber);
+    if ((action === 0 || action === 1) && batch !== null) active.add(String(batch));
+  });
+  return active;
+}
+
 function findNextPendingBrewForTank_(tankNumber, currentBatch, currentSheetUrl, pendingBrews) {
   const targetTank = normalizeTankNumber(tankNumber);
   const currentSheetId = typeof brewingSheetExtractId_ === "function"
@@ -537,7 +555,8 @@ function findNextPendingBrewForTank_(tankNumber, currentBatch, currentSheetUrl, 
       // tank but the tank still points at a different Sheet, allow that exact
       // batch to finish the atomic 5 -> 0 transition. Never reassign the same
       // completed Sheet after fermentation.
-      const isNewer = batch !== null && batch > currentBatch;
+      const isNewer = batch !== null && batch > 0 &&
+        (currentBatch === null ? !currentSheetId : batch > currentBatch);
       const isInterruptedSameBatch = batch !== null &&
         batch === currentBatch &&
         !!pendingSheetId &&
@@ -1570,7 +1589,12 @@ function updateFermentorForNextBrew_(
     (currentFields.batchNumber || {}).stringValue ||
     (currentFields.batchNumber || {}).integerValue
   );
-  if (currentAction !== 5 || currentBatch !== expectedCurrentBatch) {
+  if (currentAction !== 5 || currentBatch !== expectedCurrentBatch ||
+      (expectedCurrentBatch === null && (
+        (currentFields.tankStatus || {}).booleanValue !== true ||
+        String((currentFields.sheetUrl || {}).stringValue || "").trim() ||
+        String((currentFields.batchNumber || {}).stringValue || "").trim()
+      ))) {
     Logger.log(
       "ACTION 5 aborted for tank " + fermentorId +
       ": tank changed while next brew was being prepared."
@@ -1583,9 +1607,14 @@ function updateFermentorForNextBrew_(
   // Preserve the complete pre-assignment tank state. If an ACTION-0 brew is
   // cancelled before it starts, the UI can restore the exact cellar state
   // rather than reconstructing it from brew history.
-  const cellarStateFields = Object.assign({}, currentFields);
-  delete cellarStateFields.cellarState;
-  fields.cellarState = { mapValue: { fields: cellarStateFields } };
+  const previousFields = Object.assign({}, currentFields);
+  delete previousFields.preBrewSnapshot;
+  fields.preBrewSnapshot = { mapValue: { fields: {
+    version: { integerValue: "1" },
+    assignedBatch: { stringValue: String(nextBatch) },
+    assignedSheetUrl: { stringValue: String(sheetUrl) },
+    state: { mapValue: { fields: previousFields } }
+  } } };
 
   // currentData belongs to the completed batch. Deleting it in the same PATCH
   // prevents a new waiting brew from temporarily inheriting old measurements.
@@ -1602,6 +1631,7 @@ function updateFermentorForNextBrew_(
     "dryHopRequired",
     "dryHopTargetPlato",
     "cellarState",
+    "preBrewSnapshot",
     // currentData and brewProgress belong to the completed batch. Deleting
     // both in the same PATCH prevents the newly assigned waiting brew from
     // inheriting stale cellar measurements or a stale brewing-stage label.
@@ -1620,7 +1650,8 @@ function updateFermentorForNextBrew_(
     "?" +
     masks.map(function (path) {
       return "updateMask.fieldPaths=" + encodeURIComponent(path);
-    }).join("&");
+    }).join("&") +
+    (currentDocument.updateTime ? "&currentDocument.updateTime=" + encodeURIComponent(currentDocument.updateTime) : "");
 
   const response = UrlFetchApp.fetch(url, {
     method: "patch",
@@ -1676,7 +1707,7 @@ function updateFermentorAction(
       fermentorId
     ) +
     "?updateMask.fieldPaths=action" +
-    (markFermentationStart ? "&updateMask.fieldPaths=fermentationStartedAt" : "");
+    (markFermentationStart ? "&updateMask.fieldPaths=fermentationStartedAt&updateMask.fieldPaths=preBrewSnapshot" : "");
 
   const document = {
     fields: {
