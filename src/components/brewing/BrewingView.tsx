@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
 
 import type { Fermentor } from "../../App";
-import { collection, deleteField, doc, getDocs, limit, onSnapshot, query, where, writeBatch } from "firebase/firestore";
+import { collection, deleteField, doc, getDocsFromServer, limit, onSnapshot, query, where, writeBatch, runTransaction } from "firebase/firestore";
 import { db } from "../../firebase";
 import {
     serverListBrewDriveHistory,
     serverPrintBrewSheetPdf,
     serverTrashBrewSheet,
+    serverResolvePreviousBrew,
+    serverBrewDeleteAudit,
     type BrewingDriveHistoryRow,
 } from "../../SERVICES/brewing/brewingSheetServer";
 import {
@@ -25,7 +27,7 @@ import { loadRecipes, replaceRecipes } from "../../SERVICES/brewing/recipeEditor
 import { loadIngredients, saveIngredients } from "../../SERVICES/brewing/ingredientEditorStore";
 import { sameStyle } from "../../SERVICES/planning/planningEngine";
 import type { BrewRun } from "../../SERVICES/brewing/brewRun";
-import { batchDeletionBlockReason } from "../../SERVICES/brewing/brewDeletionPolicy";
+import { batchDeletionBlockReason, getBrewRestorePlan, buildBrewRestoreFields } from "../../SERVICES/brewing/brewDeletionPolicy";
 import {
     buildBrewSheetInitialWrites,
 } from "../../SERVICES/brewing/brewSheet";
@@ -813,8 +815,8 @@ html,body{margin:0;width:100%;height:100%;font-family:system-ui,-apple-system,sa
     async function assertBatchCanBeDeleted(batchNumber: string, expectedTankId?: string): Promise<Fermentor | null> {
         const normalizedBatch = String(batchNumber || "").replace("#", "").trim();
         const [tankSnapshot, measurementSnapshot] = await Promise.all([
-            getDocs(collection(db, "fermentors")),
-            getDocs(query(collection(db, "brews", normalizedBatch, "measurements"), limit(1))),
+            getDocsFromServer(collection(db, "fermentors")),
+            getDocsFromServer(query(collection(db, "brews", normalizedBatch, "measurements"), limit(1))),
         ]);
         const tanks = tankSnapshot.docs.map((snapshot) => ({
             ...snapshot.data(),
@@ -889,56 +891,37 @@ html,body{margin:0;width:100%;height:100%;font-family:system-ui,-apple-system,sa
         try {
             const freshTank = await assertBatchCanBeDeleted(run.batchNumber, tank.id);
             if (!freshTank) throw new Error("המיכל לא נמצא.");
-            const cellarState =
-                freshTank.cellarState && typeof freshTank.cellarState === "object"
-                    ? freshTank.cellarState as Record<string, unknown>
-                    : null;
-            const deletedBatch = String(run.batchNumber || "").replace("#", "").trim();
-            const cellarBatch = String(cellarState?.batchNumber || "").replace("#", "").trim();
-            const cellarStateIsPrevious = Boolean(cellarState && cellarBatch && cellarBatch !== deletedBatch);
-            const previousRun = productionHistory
-                .filter((item) => String(item.tankNumber || "") === String(tank.tankNumber ?? tank.id))
-                .filter((item) => String(item.batchNumber || "").replace("#", "").trim() !== deletedBatch)
-                .filter((item) => !!String(item.brewDate || "").trim())
-                .sort((a, b) => {
-                    const batchDelta = Number(b.batchNumber || 0) - Number(a.batchNumber || 0);
-                    return Number.isFinite(batchDelta) && batchDelta !== 0
-                        ? batchDelta
-                        : String(b.brewDate || "").localeCompare(String(a.brewDate || ""));
-                })[0];
-
-            const restoredBatch = cellarStateIsPrevious
-                ? cellarBatch
-                : String(previousRun?.batchNumber || "").replace("#", "").trim();
-            const restoreFields = cellarStateIsPrevious
-                ? {
-                    ...cellarState,
-                    action: 5,
-                    stage: 5,
-                    tankStatus: true,
-                    cellarState: deleteField(),
-                }
-                : {
-                    ...(cellarState || {}),
-                    batchNumber: previousRun?.batchNumber || "",
-                    beerStyle: previousRun?.beerStyle || "",
-                    brewDate: previousRun?.brewDate || "",
-                    sheetUrl: previousRun?.sheetUrl || "",
-                    action: 5,
-                    stage: 5,
-                    tankStatus: true,
-                    cellarState: deleteField(),
-                };
-            await serverTrashBrewSheet(run.sheetId);
+            if (extractSpreadsheetId(freshTank.sheetUrl) !== extractSpreadsheetId(run.sheetId)) {
+                throw new Error("גיליון האצווה השתנה. יש לרענן לפני מחיקה.");
+            }
+            const tankNumber = String(freshTank.tankNumber ?? tank.id);
+            const plan = getBrewRestorePlan(freshTank, run.batchNumber, run.sheetId)
+                ?? await serverResolvePreviousBrew(tankNumber, run.batchNumber);
+            const restoredBatch = String(plan.state.batchNumber ?? "").replace(/^#/, "").trim();
+            const restoreFields = buildBrewRestoreFields(plan, deleteField());
+            const audit = { tankNumber, batchNumber: run.batchNumber, restoredBatch, restoreSource: plan.source };
+            // The fallback can be slow. Revalidate before the irreversible
+            // cross-system operation; never overwrite a changed tank.
+            const checked = await assertBatchCanBeDeleted(run.batchNumber, tank.id);
+            if (!checked || extractSpreadsheetId(checked.sheetUrl) !== extractSpreadsheetId(run.sheetId)) {
+                throw new Error("שיוך האצווה השתנה. יש לרענן לפני מחיקה.");
+            }
+            await serverTrashBrewSheet(run.sheetId, audit);
             sheetTrashed = true;
-            // Delete creation records and restore the tank in one Firestore
-            // commit so a failed write cannot leave the tank half-reset.
-            const cleanup = writeBatch(db);
-            cleanup.delete(doc(db, "brews", run.batchNumber));
-            cleanup.delete(doc(db, "pendingBrews", run.batchNumber));
-            cleanup.delete(doc(db, "brewSheetCreationJobs", run.batchNumber));
-            cleanup.update(doc(db, "fermentors", tank.id), restoreFields);
-            await cleanup.commit();
+            await runTransaction(db, async (transaction) => {
+                const tankRef = doc(db, "fermentors", tank.id);
+                const latest = await transaction.get(tankRef);
+                const data = latest.data();
+                if (!data || batchDeletionBlockReason(run.batchNumber, [{ ...data, id: tank.id }], false, tank.id)
+                    || extractSpreadsheetId(data.sheetUrl) !== extractSpreadsheetId(run.sheetId)) {
+                    throw new Error("המיכל השתנה במהלך המחיקה; לא נדרסו נתוניו.");
+                }
+                transaction.delete(doc(db, "brews", run.batchNumber));
+                transaction.delete(doc(db, "pendingBrews", run.batchNumber));
+                transaction.delete(doc(db, "brewSheetCreationJobs", run.batchNumber));
+                transaction.update(tankRef, restoreFields);
+            });
+            void serverBrewDeleteAudit({ ...audit, result: "SUCCESS" }).catch(console.warn);
             setSelectedRun(null);
             setPendingProductionRows((current) => current.filter((row) => String(row.batchNumber || "").replace("#", "").trim() !== run.batchNumber));
             setProductionHistory((current) => current.filter((row) => String(row.batchNumber || "").replace("#", "").trim() !== run.batchNumber));
