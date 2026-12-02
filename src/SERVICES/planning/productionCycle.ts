@@ -9,7 +9,7 @@ import {
   type Tank,
   type WeekPlan,
 } from "./planningEngine";
-import { actualDate, conditionalCurrentWeekPackagingDate, forecastableProductionPlans, openRuns, physicalTankMatchesBrew } from "./dailyPlanner";
+import { actualDate, conditionalCurrentWeekPackagingDate, forecastableProductionPlans, openRuns, physicalTankMatchesBrew, type OpenRun } from "./dailyPlanner";
 import type { Actual } from "./planningEngine";
 import { brewById, resolvePackagingBrewId, type PackagingPlan } from "./planIdentity";
 import { projectTankSchedules } from "./tankScheduleProjection";
@@ -222,7 +222,7 @@ export function tankReleases(
   // the pending balance in the prospective release view, never historical work.
   const projectedDates = new Map(releasePlans.flatMap((week) => week.packaging.map((run, index) =>
     [`${week.id}:${run.id ?? `${week.id}:${run.productId}:${index}`}`, run.date] as const)));
-  const projectedOpenRuns = openRuns(plans, settings.products, actuals).map((run) =>
+  const projectedOpenRuns: OpenRun[] = openRuns(plans, settings.products, actuals).map((run) =>
     ({ ...run, date: projectedDates.get(`${run.week}:${run.key}`) ?? run.date }));
   const legacyInventoryRuns = projectedOpenRuns
     .filter((r) => r.date && r.date >= today && r.remaining > 0)
