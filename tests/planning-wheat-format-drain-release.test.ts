@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   defaultSettings, emptyWeek, type Product, type Tank, type WeekPlan,
 } from "../src/SERVICES/planning/planningEngine";
-import { reconcileEditedPackagingEmptying, splitWeeklyCrateRuns } from "../src/SERVICES/planning/packagingEmptying";
+import { reconcileEditedPackagingEmptying, splitWeeklyCrateRuns, overduePendingPackaging } from "../src/SERVICES/planning/packagingEmptying";
 import {
   tankReleases, validateBrewReleases, validateProduction,
   type TankSource,
@@ -182,4 +182,37 @@ test("a single 262-crate dated shift remains blocked by daily capacity", () => {
   // by the tank-source volume validator.
   assert.equal(err, null);
   assert.match(planningWeekIssues(impossible, settings, [oldBrew, impossible, nextBrew], today).join(";"), /262.*252/);
+});
+
+
+test("Dec 2: only unfinished past current-week decisions are returned for explicit rescheduling", () => {
+  const runs = [
+    { id: "tank9-crates", productId: wheatCrates.id, quantity: 228, date: "2026-12-01", tankId: "tank9" },
+    { id: "tank11-crates", productId: wheatCrates.id, quantity: 237, date: "2026-12-01", tankId: "tank11" },
+    { id: "tank11-kegs", productId: wheatKegs.id, quantity: 50, date: "2026-12-01", tankId: "tank11" },
+    { id: "future", productId: wheatCrates.id, quantity: 200, date: "2026-12-03", tankId: "tank12" },
+  ];
+  const completed = new Map([["tank9-crates", 228], ["tank11-kegs", 47]]);
+  const overdue = overduePendingPackaging(runs, completed, "2026-12-02", "2026-11-29");
+  assert.deepEqual(overdue.map((run) => run.id), ["tank11-crates", "tank11-kegs"]);
+  assert.equal(runs[1].date, "2026-12-01", "no implicit mutation");
+  assert.deepEqual(overduePendingPackaging(runs, completed, "2026-12-07", "2026-11-29"), []);
+  const rescheduled = { ...emptyWeek("2026-11-29"), packaging: runs.map((run) =>
+    overdue.includes(run) ? { ...run, date: undefined } : run) };
+  assert.equal(planningWeekIssues(rescheduled, settings, [rescheduled], "2026-12-02")
+    .some((error) => error.includes("חורגים מקיבולת")), false);
+});
+
+test("undated final bottles keep the drain marker even when a partial keg row appears last", () => {
+  const physical = { ...tank, id: "tank11", number: "11", batch: "1618", liters: 1943 };
+  const base = { tankId: "tank11", tankNumber: "11", batchNumber: "1618" };
+  const runs = [
+    { ...base, id: "crates", productId: wheatCrates.id, quantity: 237 },
+    { ...base, id: "kegs", productId: wheatKegs.id, quantity: 50 },
+  ];
+  const result = reconcileEditedPackagingEmptying(runs, runs, products,
+    new Map([["tank11", 1943]]), [physical], new Map([["kegs", 47]]));
+  assert.equal(result.packaging[0].emptyTank, true);
+  assert.equal(result.packaging[1].emptyTank, false);
+  assert.equal(result.confirmations.length, 0);
 });
