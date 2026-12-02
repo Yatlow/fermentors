@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 import type { Fermentor } from "../../App";
 import { addDays, tanksFrom, weekStart, type Settings, type WeekPlan } from "../../SERVICES/planning/planningEngine";
 import { buildWeeklyPlanningModel } from "../../SERVICES/planning/weeklyPlanningModel";
-import { validatePlanningDecisionChange } from "../../SERVICES/planning/planningDecisionSafety";
+import { assessPlanningDecisionChange } from "../../SERVICES/planning/planningDecisionSafety";
 import { changedMixedPackagingDays } from "../../SERVICES/planning/planningValidation";
 import { hasSundayKegOverageApproval, sundayKegOverages, withSundayKegOverageApprovals } from "../../SERVICES/planning/sundayKegCapacity";
 import { pendingShipmentSubLabelReviews, type ShipmentSubLabelReview } from "../../SERVICES/planning/planningShipmentReservations";
@@ -12,9 +12,7 @@ import { setMarkedForShipment } from "../../SERVICES/cooler/Palletservice";
 import { truckPlanningGroupKey } from "../../SERVICES/planning/truckPlanner";
 import { planningReadRequirements } from "../../SERVICES/planning/planningReadCoverage";
 import { pendingStockExecutionPlans } from "../../SERVICES/planning/planningStockExecution";
-import { auditShipmentAvailability, classifyPlanningShortageIncreases, describePlanningShortageIncrease, newlyWorsenedShipmentShortages } from "../../SERVICES/planning/shipmentAvailabilityAudit";
-import { confirmableUnpackedShipmentShortages, formatPlannedPackagingDay, weeklyShipmentPackagingRuns } from "../../SERVICES/planning/shipmentProvisionalPlanning";
-import { openRuns } from "../../SERVICES/planning/dailyPlanner";
+import { auditShipmentAvailability, describePlanningShortageIncrease, newlyWorsenedShipmentShortages } from "../../SERVICES/planning/shipmentAvailabilityAudit";
 import type { RecommendationEvidence, RecommendationKind } from "../../SERVICES/planning/recommendationAudit";
 import { withStablePackagingIdentity } from "../../SERVICES/planning/planIdentity";
 import { withTentativeFiveWeekTanks } from "../../SERVICES/planning/tentativePackaging";
@@ -217,114 +215,58 @@ export default function PlanningView({ brews, canEdit, tab, onTabChange, onOpenC
     }, settings.products);
     const unapprovedSundayKegs = sundayKegOverages(canonical, settings.products)
       .filter((overage) => !hasSundayKegOverageApproval(canonical, overage));
+    const operationalWarnings: string[] = [];
     if (unapprovedSundayKegs.length) {
-      const details = unapprovedSundayKegs.map(({ date, quantity }) =>
-        `• ${date}: ${quantity} חביות (${quantity - 100} מעל המגבלה של 100)`)
-        .join("\n");
-      const accepted = await confirmPlanning(
-        `ביום ראשון מגבלת האריזה הרגילה היא 100 חביות.\n\n${details}\n\n` +
-        "זוהי חריגה תפעולית נקודתית שמחייבת בדיקת היתכנות לכוח אדם, ציוד וזמן משמרת. " +
-        "האישור יחול רק על התאריך והכמות המוצגים, ולא יבטל מגבלות אחרות.\n\n" +
-        "לאשר את החריגה ולשמור?",
-        "אישור חריגה · אריזת חביות ביום ראשון",
-        "אשר חריגה ושמור",
-      );
-      if (!accepted) throw new Error("השמירה בוטלה: חריגת החביות ביום ראשון לא אושרה.");
+      operationalWarnings.push(...unapprovedSundayKegs.map(({ date, quantity }) =>
+        `${date}: ${quantity} חביות ביום ראשון (מגבלה רגילה 100)`));
+      // Temporary approval for the validation view; persisted only if the
+      // single operational confirmation below is accepted.
       canonical = withSundayKegOverageApprovals(canonical, settings.products, unapprovedSundayKegs);
     }
-    // Warn only when this save introduces/changes a shipment decision.
-    // A deliberate no-shipment week remains permitted.
     const shipmentDecisionChanged = JSON.stringify(original?.deliveries ?? []) !== JSON.stringify(canonical.deliveries ?? []);
     const packagingDecisionChanged = JSON.stringify(original?.packaging ?? []) !== JSON.stringify(canonical.packaging ?? []);
     const nextPlans = identityAlignedPlans.filter((w) => w.id !== canonical.id).concat(canonical);
-    const integrityError = validatePlanningDecisionChange({
+    const assessment = assessPlanningDecisionChange({
       before: identityAlignedPlans, after: nextPlans, edited: canonical, previous: original,
       settings, tanks, sources: productionTanks, actuals, today,
     });
-    if (integrityError) throw new Error("התכנון אינו ניתן לביצוע: " + integrityError);
-    // A mixed-format shift is a planner decision, not a global bypass of
-    // capacity, inventory, other-product or tank-cycle validations.
-    // Ask only when the day's actual packaging commitments change.
-    const mixedDays = changedMixedPackagingDays(original, canonical, settings);
-    if (mixedDays.length) {
-      const detail = mixedDays.map(({ date, crates, kegs }) =>
-        `• ${date}: ${crates} ארגזים ו־${kegs} חביות`).join("\n");
-      const approved = await confirmPlanning(
-        "⚠️ אישור שילוב אריזות באותו יום\n\n" +
-        detail +
-        "\n\nזהו שילוב של אריזת בקבוקים וחביות באותה משמרת. " +
-        "מגבלות הכמות לכל סוג והבדיקות התפעוליות נשארות פעילות.\n\n" +
-        "האם לאשר את השילוב ולשמור את התכנון?"
-      );
-      if (!approved) throw new Error("השמירה בוטלה: שילוב בקבוקים וחביות לא אושר.");
+    if (assessment.blocking.length)
+      throw new Error("לא ניתן לשמור את התכנון: " + assessment.blocking.join("; "));
+    operationalWarnings.push(...assessment.warnings);
+
+    for (const { date, crates, kegs } of changedMixedPackagingDays(original, canonical, settings)) {
+      if (date >= today) operationalWarnings.push(`${date}: שילוב ${crates} ארגזים ו־${kegs} חביות באותה משמרת`);
     }
+
     if ((shipmentDecisionChanged || packagingDecisionChanged) && !data.loading && readScope.pallets && readScope.actuals) {
       const after = auditShipmentAvailability(settings, pallets, nextPlans, actuals, today, data.actualShipments);
       const before = auditShipmentAvailability(settings, pallets, identityAlignedPlans, actuals, today, data.actualShipments);
       const increases = newlyWorsenedShipmentShortages(before, after);
-      // An undated packaging decision is a legitimate weekly draft. For this
-      // single case, a shipment may be saved provisionally after confirmation;
-      // the shortage remains in the audit until packaging is reported.
-      const provisional = confirmableUnpackedShipmentShortages(
-        increases, nextPlans, settings.products, actuals, canonical.id,
-        { settings, pallets, today, shipments: data.actualShipments });
-      const { blocking, confirmable: futureShortages } =
-        classifyPlanningShortageIncreases(
-          increases.filter((increase) => !provisional.includes(increase)),
-          canonical.id);
-      if (blocking.length) {
-        throw new Error("לא ניתן לשמור חוסר חדש בשבוע הנערך או שיבוץ משטח/משאית בלתי תקינים: " +
-          blocking.map((increase) => describePlanningShortageIncrease(increase, settings.products)).join("; "));
-      }
-      if (provisional.length) {
-        const description = provisional.map((increase) =>
-          "• " + describePlanningShortageIncrease(increase, settings.products)).join("\n");
-        const pending = openRuns(nextPlans, settings.products, actuals);
-        const skus = new Set(provisional.map(({ issue }) => issue.productId));
-        const schedule = settings.products
-          .filter((product) => skus.has(product.id))
-          .flatMap((product) => weeklyShipmentPackagingRuns(pending, canonical.id, product.id)
-            .map((run) => {
-              const tankNumber = run.tankNumber ??
-                productionTanks.find((tank) => tank.id === run.tankId)?.tankNumber ?? "לא ידוע";
-              const departures = (canonical.deliveries ?? [])
-                .filter((delivery) => delivery.productId === product.id)
-                .map((delivery) => delivery.dispatchDate).sort();
-              const tooLate = !!run.date && departures.some((date) => date < run.date!);
-              return "• " + product.style +
-                " · מיכל " + String(tankNumber) +
-                " · " + run.remaining + (product.type === "crates" ? " ארגזים" : " חביות") +
-                " · " + formatPlannedPackagingDay(run.date) +
-                (tooLate ? " ⚠️ לאחר מועד יציאת המשאית (" + departures[0] + ")" : "");
-            })).join("\n");
-        const accepted = await confirmPlanning(
-          "⚠️ המשלוח מתבסס על אריזה שטרם בוצעה בשבוע המשלוח:\n\n" +
-          description +
-          (schedule ? "\n\nימי האריזות שבהן המשלוח תלוי:\n" + schedule : "") +
-          "\n\nהמשלוח יישמר כתכנון מותנה בלבד. אם יום האריזה מאוחר מיום יציאת המשאית, יש לדחות את היציאה או להקדים אריזה. אין להעמיס או לשלח מלאי שטרם נארז.\n\nלאשר את התכנון המותנה?"
-        );
-        if (!accepted) throw new Error("השמירה בוטלה: תלות באריזה שלא הושלמה לא אושרה.");
-      }
-      if (futureShortages.length) {
-        const description = futureShortages.map((increase) =>
-          "• " + describePlanningShortageIncrease(increase, settings.products)).join("\n");
-        const accepted = await confirmPlanning(
-          "⚠️ שינוי זה ייצור או יגדיל חוסר במשלוחים בשבועות מאוחרים:\n\n" +
-          description +
-          "\n\nאפשר לשמור את התכנון, אך המשלוחים המפורטים יישארו בלתי מכוסים עד שתעודכן תוכנית האריזה או המלאי.\n\nלאשר שמירה למרות החוסרים?"
-        );
-        if (!accepted) throw new Error("השמירה בוטלה בעקבות חוסרים עתידיים. לא בוצע שינוי.");
-      }
+      // A planned shortage is not a physical shipment. Invalid physical
+      // pallet/truck identities remain hard errors for every week.
+      const unsafe = increases.filter(({ issue }) =>
+        issue.productId.startsWith("pallet:") || issue.productId.startsWith("truck:"));
+      if (unsafe.length)
+        throw new Error("שיבוץ משטח/משאית בלתי תקין: " +
+          unsafe.map((increase) => describePlanningShortageIncrease(increase, settings.products)).join("; "));
+      operationalWarnings.push(...increases.filter((increase) => !unsafe.includes(increase))
+        .map((increase) => "חוסר צפוי במשלוח: " + describePlanningShortageIncrease(increase, settings.products)));
     }
+
     const priorWeekId = addDays(canonical.id, -7);
     const priorWeek = identityAlignedPlans.find((week) => week.id === priorWeekId);
     const hasNewShipment = (canonical.deliveries ?? []).some((delivery) => delivery.quantity > 0);
     const previousWeekHasShipment = (priorWeek?.deliveries ?? []).some((delivery) => delivery.quantity > 0);
-    if (shipmentDecisionChanged && hasNewShipment && canonical.id > weekStart(today) && !previousWeekHasShipment) {
+    if (shipmentDecisionChanged && hasNewShipment && canonical.id > weekStart(today) && !previousWeekHasShipment)
+      operationalWarnings.push(`מתוכנן משלוח בשבוע ${canonical.id}, אך אין משלוח מתוכנן בשבוע הקודם (${priorWeekId}).`);
+
+    if (operationalWarnings.length) {
       const accepted = await confirmPlanning(
-        `שים לב: מתוכנן משלוח בשבוע ${canonical.id}, אך בשבוע הקודם (${priorWeekId}) אין משלוח מתוכנן.\\nייתכן שהוחמץ שבוע בתכנון.\\n\\nהאם לשמור בכל זאת?`
+        [...new Set(operationalWarnings)].map((warning) => "• " + warning).join("\n\n") +
+        "\n\nאפשר לשמור את התכנון באחריות המתכנן. האישור אינו דיווח ביצוע, אינו משנה מלאי פיזי ואינו מתיר אריזה/משלוח לפני שהמיכל או המלאי מוכנים.",
+        "אישור חריגות בתכנון", "אשר ושמור את התכנון",
       );
-      if (!accepted) throw new Error("השמירה בוטלה לבקשתך. לא בוצע שינוי.");
+      if (!accepted) throw new Error("השמירה בוטלה. לא בוצע שינוי.");
     }
     const changed: RecommendationKind[] = [];
     if (JSON.stringify(original?.deliveries ?? []) !== JSON.stringify(canonical.deliveries ?? [])) changed.push("shipment");

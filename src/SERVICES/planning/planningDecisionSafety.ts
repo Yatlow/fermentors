@@ -1,7 +1,7 @@
 import { type Actual, type Settings, type Tank, type WeekPlan } from "./planningEngine";
 import { futureTanks } from "./dailyPlanner";
-import { planningWeekIssues } from "./planningValidation";
-import { validateBrewReleaseIssues, validateProductionIssues, type TankSource, type PlanningValidationIssue } from "./productionCycle";
+import { planningWeekFindings } from "./planningValidation";
+import { forecastUndatedTankReleasePackaging, validateBrewReleaseIssues, validateProductionIssues, type TankSource, type PlanningValidationIssue } from "./productionCycle";
 
 /**
  * The weekly planner, Gantt editor and daily board must not have different
@@ -11,7 +11,7 @@ import { validateBrewReleaseIssues, validateProductionIssues, type TankSource, t
  * This gate rejects newly introduced errors; it never edits historical rows.
  * Undated packaging and unassigned brewing remain valid weekly *drafts*.
  */
-export function validatePlanningDecisionChange(args: {
+export type PlanningDecisionInput = {
   before: WeekPlan[];
   after: WeekPlan[];
   edited: WeekPlan;
@@ -21,19 +21,26 @@ export function validatePlanningDecisionChange(args: {
   sources: TankSource[];
   actuals: Actual[];
   today: string;
-}): string | null {
+};
+
+export type PlanningDecisionAssessment = { blocking: string[]; warnings: string[] };
+
+export function assessPlanningDecisionChange(args: PlanningDecisionInput, flexible = true): PlanningDecisionAssessment {
+  const blocking: string[] = [];
+  const warnings: string[] = [];
+  const finish = () => ({ blocking: [...new Set(blocking)], warnings: [...new Set(warnings)] });
   const { before, after, edited, previous, settings, tanks, sources, actuals, today } = args;
   const changed = (key: "deliveries" | "packaging" | "brews") =>
     JSON.stringify(previous?.[key] ?? []) !== JSON.stringify(edited[key] ?? []);
   const commitmentsChanged = changed("deliveries") || changed("packaging") || changed("brews");
   const limitsChanged = edited.maxRuns !== previous?.maxRuns ||
     edited.allowExceptions !== previous?.allowExceptions;
-  if (!commitmentsChanged && !limitsChanged) return null;
+  if (!commitmentsChanged && !limitsChanged) return finish();
 
   const older = new Map((previous?.brews ?? []).map((brew) => [brew.id, brew]));
   for (const brew of edited.brews) {
     if (brew.date < today && JSON.stringify(older.get(brew.id)) !== JSON.stringify(brew))
-      return "לא ניתן ליצור או לשנות בישול שתאריכו כבר עבר";
+      blocking.push("לא ניתן ליצור או לשנות בישול שתאריכו כבר עבר");
   }
 
   // Old recorded brews can occur earlier in the *current* week. The weekly
@@ -50,66 +57,83 @@ export function validatePlanningDecisionChange(args: {
     brews: previous.brews.filter((brew) => brew.date >= today),
   } : { ...edited, deliveries: [], packaging: [], brews: [],
     allowExceptions: false, maxRuns: settings.preferredRuns };
-  const existingErrors = new Set(planningWeekIssues(beforeWeek, settings, before, today));
-  const introduced = planningWeekIssues(activeEdited, settings, after, today)
-    .find((error) => !existingErrors.has(error));
-  if (introduced) return introduced;
+  const existingErrors = new Set(planningWeekFindings(beforeWeek, settings, before, today, flexible ? { operationalFrom: today } : undefined).map((issue) => issue.message));
+  for (const issue of planningWeekFindings(activeEdited, settings, after, today, flexible ? { operationalFrom: today } : undefined)) {
+    if (!existingErrors.has(issue.message))
+      (flexible && issue.operational ? warnings : blocking).push(issue.message);
+  }
 
   // Pure shipment changes should not repeatedly validate a historically
   // completed physical batch or expensive tank schedules.
-  if (!changed("packaging") && !changed("brews")) return null;
+  if (!changed("packaging") && !changed("brews")) return finish();
 
   // Both validators report ALL independent violations with stable row keys.
   // A historic failure on tank A may remain unchanged while an edit introduces
   // a different error on tank B or a different future brew in the same week.
   // Comparing only the first error string, or re-running the same first-error
   // validator per week, was not sufficient to protect the complete horizon.
-  const productionScope = (plans: WeekPlan[]) => plans.map((week) => ({
-    ...week,
-    packaging: week.packaging.filter((run) => !!run.date && run.date >= today),
-  }));
   const newViolations = (
     oldIssues: PlanningValidationIssue[], newIssues: PlanningValidationIssue[],
-  ): PlanningValidationIssue | undefined => {
-    const oldByKey = new Map(oldIssues.map((issue) => [issue.key, issue.message]));
-    return newIssues.find((issue) => oldByKey.get(issue.key) !== issue.message);
+  ): PlanningValidationIssue[] => {
+    const oldKeys = new Set(oldIssues.map((issue) => JSON.stringify([issue.key, issue.message])));
+    return newIssues.filter((issue) => !oldKeys.has(JSON.stringify([issue.key, issue.message])));
   };
-  if (changed("packaging")) {
+  // Keep the entire actual allocation pool and all canonical brew identities.
+  // Only the validation output is limited to dated pending work.
+  if (changed("packaging") || changed("brews")) {
+    const options = { sources, datedOnly: true, collectOperationalWarnings: flexible };
     const earlierProduction = validateProductionIssues(
-      productionScope(before), settings,
-      futureTanks(tanks, before, settings), actuals, today,
+      before, settings, futureTanks(tanks, before, settings), actuals, today, options,
     );
     const afterProduction = validateProductionIssues(
-      productionScope(after), settings,
-      futureTanks(tanks, after, settings), actuals, today,
+      after, settings, futureTanks(tanks, after, settings), actuals, today, options,
     );
-    const introducedProduction = newViolations(earlierProduction, afterProduction);
-    if (introducedProduction) return introducedProduction.message;
-    // Do not allow an already-invalid packaging row to be made worse merely
-    // because its original error string is unchanged.
+    const add = (issue: PlanningValidationIssue) =>
+      (flexible && issue.operational ? warnings : blocking).push(issue.message);
+    newViolations(earlierProduction, afterProduction).forEach(add);
+    // Weekly quantities are editable estimates even before choosing a day.
+    // Project undated decisions only for the volume advisory; the inferred
+    // dates are never persisted or used as proof of physical production.
+    if (flexible && changed("packaging") &&
+        (edited.packaging.some((run) => !run.date) || previous?.packaging.some((run) => !run.date))) {
+      const estimateIssues = (plans: WeekPlan[]) => validateProductionIssues(
+        forecastUndatedTankReleasePackaging(plans, tanks, settings), settings,
+        futureTanks(tanks, plans, settings), actuals, today, options,
+      ).filter((issue) => !!issue.volumeAdjustment);
+      newViolations(estimateIssues(before), estimateIssues(after)).forEach(add);
+    }
     const oldRuns = new Map((previous?.packaging ?? []).map((run) => [run.id, run]));
     for (const run of edited.packaging) {
       const old = oldRuns.get(run.id);
       if (!old || JSON.stringify(run) === JSON.stringify(old)) continue;
       const key = `pack:${edited.id}:${run.id}`;
-      if (afterProduction.some((issue) => issue.key === key) &&
-          earlierProduction.some((issue) => issue.key === key) &&
-          (run.quantity > old.quantity ||
-            (!!run.date && !!old.date && run.date < old.date)))
-        return afterProduction.find((issue) => issue.key === key)!.message;
+      const worsened = run.quantity > old.quantity ||
+        (!!run.date && !!old.date && run.date < old.date) ||
+        run.tankId !== old.tankId || run.batchNumber !== old.batchNumber ||
+        run.brewId !== old.brewId || run.productId !== old.productId;
+      if (worsened)
+        afterProduction.filter((issue) => issue.key === key &&
+          earlierProduction.some((prior) => prior.key === key && prior.message === issue.message)).forEach(add);
     }
   }
 
   // An unrelated old brew-release failure can no longer hide a new future
   // conflict on the same tank or a different tank.
   const oldRelease = validateBrewReleaseIssues(
-    sources, tanks, before, settings, actuals, today,
+    sources, tanks, before, settings, actuals, today, undefined, { collectOperationalWarnings: flexible },
   );
   const afterRelease = validateBrewReleaseIssues(
-    sources, tanks, after, settings, actuals, today,
+    sources, tanks, after, settings, actuals, today, undefined, { collectOperationalWarnings: flexible },
   );
-  const introducedRelease = newViolations(oldRelease, afterRelease);
-  if (introducedRelease) return introducedRelease.message;
+  for (const issue of newViolations(oldRelease, afterRelease)) {
+    // Estimated work volume is advisory. Actual overlap and missing release
+    // evidence remain blocking, even when other operational warnings are approved.
+    (flexible && issue.operational ? warnings : blocking).push(issue.message);
+  }
+  return finish();
+}
 
-  return null;
+/** Strict legacy API retained for callers/tests that require a hard feasibility gate. */
+export function validatePlanningDecisionChange(args: PlanningDecisionInput): string | null {
+  return assessPlanningDecisionChange(args, false).blocking[0] ?? null;
 }

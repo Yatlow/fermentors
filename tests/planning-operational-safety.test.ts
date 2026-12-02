@@ -12,7 +12,7 @@ import {
   pendingPlansAfterActualShipments, mergeCompletedDeliveriesBack,
 } from "../src/SERVICES/planning/shipmentActuals";
 import { auditShipmentAvailability } from "../src/SERVICES/planning/shipmentAvailabilityAudit";
-import { validatePlanningDecisionChange } from "../src/SERVICES/planning/planningDecisionSafety";
+import { assessPlanningDecisionChange, validatePlanningDecisionChange } from "../src/SERVICES/planning/planningDecisionSafety";
 import { changedMixedPackagingDays, planningWeekIssues } from "../src/SERVICES/planning/planningValidation";
 import { buildWeeklyPlanningModel } from "../src/SERVICES/planning/weeklyPlanningModel";
 import { selectTruck } from "../src/SERVICES/planning/truckPlanner";
@@ -606,4 +606,64 @@ test("mixed crates and kegs can share a date with planner confirmation, without 
   assert.match(validateDatedPlan(tooMany, multiSettings, [], "2026-10-29") ?? "",
     /שני פריטים שונים מסוג ארגזים/,
     "combining two different crate products remains restricted");
+});
+
+
+test("flexible planner: overcapacity is an advisory, not a hard save failure", () => {
+  const base = emptyWeek("2026-12-06");
+  const tank: Tank = { id: "tank15", number: "15", style: "IPA", batch: "1620",
+    brewed: "2026-11-09", ready: "2026-11-30", liters: 2400, cold: true };
+  const edited = { ...base, packaging: [{ id: "p", productId: ipa.id, quantity: 260,
+    tankId: tank.id, tankNumber: tank.number, batchNumber: tank.batch, date: "2026-12-07" }] };
+  const args = { before: [base], after: [edited], previous: base, edited, settings,
+    tanks: [tank], sources: [], actuals: [], today: "2026-12-02" };
+  const assessment = assessPlanningDecisionChange(args);
+  assert.deepEqual(assessment.blocking, []);
+  assert.ok(assessment.warnings.some((message) => message.includes("קיבולת 252")));
+  assert.ok(validatePlanningDecisionChange(args), "strict compatibility API remains available");
+  const unrelated = { ...edited, note: "note" };
+  assert.deepEqual(assessPlanningDecisionChange({ ...args, before: [edited], after: [unrelated],
+    previous: edited, edited: unrelated }), { blocking: [], warnings: [] });
+});
+
+test("flexible planner: existing tank 9 error does not block next-week tank 15 scheduling", () => {
+  const old = { ...emptyWeek("2026-11-29"), packaging: [{ id: "stale9", productId: ipa.id,
+    quantity: 237, tankId: "tank9", tankNumber: "9", batchNumber: "1617",
+    date: "2026-12-03", emptyTank: true }] };
+  const next = emptyWeek("2026-12-06");
+  const tank: Tank = { id: "tank15", number: "15", style: "IPA", batch: "1620",
+    brewed: "2026-11-09", ready: "2026-11-30", liters: 2400, cold: true };
+  const edited = { ...next, packaging: [{ id: "p15", productId: ipa.id, quantity: 252,
+    tankId: tank.id, tankNumber: tank.number, batchNumber: tank.batch, date: "2026-12-07" }] };
+  const args = { before: [old, next], after: [old, edited], previous: next, edited,
+    settings, tanks: [tank], sources: [], actuals: [], today: "2026-12-02" };
+  assert.deepEqual(assessPlanningDecisionChange(args), { blocking: [], warnings: [] });
+  const invalid = { ...edited, packaging: [{ ...edited.packaging[0], tankId: "missing", tankNumber: "19" }] };
+  assert.ok(assessPlanningDecisionChange({ ...args, after: [old, invalid], edited: invalid }).blocking.length);
+});
+
+test("flexible planner: volume estimate warning cannot hide overlapping brews", () => {
+  const base = emptyWeek("2026-12-06");
+  const source = { id: "tank15", tankNumber: "15", action: 5, tankStatus: true };
+  const edited = { ...base, brews: [
+    { id: "brew-a", style: "IPA", tankId: source.id, date: "2026-12-07", liters: 3500 },
+    { id: "brew-b", style: "IPA", tankId: source.id, date: "2026-12-08", liters: 3000 },
+  ] };
+  const assessment = assessPlanningDecisionChange({ before: [base], after: [edited],
+    previous: base, edited, settings, tanks: [], sources: [source], actuals: [], today: "2026-12-02" });
+  assert.ok(assessment.warnings.some((message) => message.includes("נפח העבודה")));
+  assert.ok(assessment.blocking.some((message) => message.includes("מתנגש")));
+});
+
+test("flexible planner: malformed quantities and duplicate IDs remain blocking", () => {
+  const base = emptyWeek("2026-12-06");
+  const edited = { ...base, packaging: [
+    { id: "same", productId: ipa.id, quantity: 1 },
+    { id: "same", productId: ipa.id, quantity: 2 },
+    { id: "negative", productId: ipa.id, quantity: -1 },
+  ] };
+  const result = assessPlanningDecisionChange({ before: [base], after: [edited], previous: base,
+    edited, settings, tanks: [], sources: [], actuals: [], today: "2026-12-02" });
+  assert.ok(result.blocking.some((message) => message.includes("מזהה אריזה כפול")));
+  assert.ok(result.blocking.some((message) => message.includes("כמות לא תקינים")));
 });

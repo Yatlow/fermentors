@@ -456,6 +456,7 @@ export function normalizeEmptyTankFlagsForSchedule(plan: WeekPlan): WeekPlan {
 export type PlanningValidationIssue = {
   key: string;
   message: string;
+  operational?: boolean;
   /** Structured corrective action, not parsed from a translated error string.
    * Only offered for a specific, unexecuted packaging commitment. */
   volumeAdjustment?: {
@@ -494,15 +495,54 @@ export function validateProductionIssues(
   tanks: Tank[],
   actuals: Actual[],
   today: string,
-  options?: { allowEarlyPackaging?: boolean },
+  options?: { allowEarlyPackaging?: boolean; sources?: TankSource[]; datedOnly?: boolean; collectOperationalWarnings?: boolean },
 ): PlanningValidationIssue[] {
   const issues: PlanningValidationIssue[] = [];
+  // Actual production plus an authoritative closed physical batch supersedes
+  // its unproduced estimate. Filter only AFTER openRuns has allocated actuals,
+  // so a report cannot be reused by another row. Never infer closure for a
+  // future cycle from the physical tank number alone.
+  const closedPhysicalRun = (run: PackagingPlan) => {
+    const batch = normalizedBatch(run.batchNumber);
+    if (!batch || (!run.tankId && !run.tankNumber)) return false;
+    const product = settings.products.find((item) => item.id === run.productId);
+    const style = run.nonInventoryStyle ?? product?.style;
+    const type = run.nonInventoryType ?? product?.type;
+    if (!style || !type) return false;
+    const source = options?.sources?.find((item) =>
+      item.id === run.tankId ||
+      (run.tankNumber != null && String(item.tankNumber) === String(run.tankNumber)));
+    if (!source || !normalizedBatch(source.batchNumber)) return false;
+    const sameBatch = normalizedBatch(source.batchNumber) === batch;
+    const closed = source.tankStatus === true ||
+      [3, 4, 5].includes(Number(source.action)) ||
+      ["stage-empty", "stage-clean", "stage-sanitized"].includes(source.stage?.className ?? "");
+    if (sameBatch && !closed) return false;
+    // If the tank has advanced, require evidence that this batch really existed
+    // before the replacement brew. A future planned batch cannot qualify.
+    const nextBrewDate = parseDate(source.brewDate);
+    if (!sameBatch && !nextBrewDate) return false;
+    const linkedId = resolvePackagingBrewId(run, plans);
+    const linked = linkedId ? brewById(plans, linkedId) : null;
+    if (linked && (linked.date > today ||
+        (normalizedBatch(linked.batchNumber) && normalizedBatch(linked.batchNumber) !== batch))) return false;
+    return actuals.some((actual) => {
+      const date = actualDate(actual);
+      return !!date && date <= today &&
+        (sameBatch || date < nextBrewDate!) &&
+        String(actual.tankNumber ?? "").trim() === String(source.tankNumber ?? run.tankNumber ?? "").trim() &&
+        normalizedBatch(actual.batchNumber) === batch &&
+        sameStyle(actual.beerStyle ?? "", style) &&
+        actual.packagingType === (type === "crates" ? "bottles" : "kegs") &&
+        num(actual.quantity) > 0;
+    });
+  };
   const inventoryRuns = openRuns(plans, settings.products, actuals)
-    .filter((r) => r.remaining > 0 && (!r.date || r.date >= today));
+    .filter((r) => r.remaining > 0 && (!r.date || r.date >= today) && (!options?.datedOnly || !!r.date) && !closedPhysicalRun(r));
   const specialRuns = plans.flatMap((week) => (week.packaging ?? [])
-    .filter((run) => !!run.nonInventoryStyle && !!run.nonInventoryType && run.quantity > 0 && (!run.date || run.date >= today))
+    .filter((run) => !!run.nonInventoryStyle && !!run.nonInventoryType && run.quantity > 0 && (!run.date || run.date >= today) && (!options?.datedOnly || !!run.date))
     .map((run, index) => ({ ...run, remaining: run.quantity, week: week.id, key: run.id ?? `${week.id}:special:${index}` })));
-  const runs = [...inventoryRuns, ...specialRuns]
+  const runs = [...inventoryRuns, ...specialRuns.filter((run) => !closedPhysicalRun(run))]
     .sort((a, b) => (a.date ?? "").localeCompare(b.date ?? ""));
   const projectedSchedules = projectTankSchedules(plans, settings, today, tanks);
   const tankRuns = new Map<string, { date: string; type: "crates" | "kegs" }[]>();
@@ -515,8 +555,8 @@ export function validateProductionIssues(
     // without brewId even though the source is an unambiguous planned brew.
     // Resolve that narrow case from tank + style + chronology before treating
     // it as legacy physical-tank packaging.
-    const report = (message: string, volumeAdjustment?: PlanningValidationIssue["volumeAdjustment"]) => {
-      issues.push({ key: `pack:${r.week}:${r.id ?? r.key}`, message, ...(volumeAdjustment ? { volumeAdjustment } : {}) });
+    const report = (message: string, volumeAdjustment?: PlanningValidationIssue["volumeAdjustment"], operational = false) => {
+      issues.push({ key: `pack:${r.week}:${r.id ?? r.key}`, message, ...(operational || volumeAdjustment ? { operational: true } : {}), ...(volumeAdjustment ? { volumeAdjustment } : {}) });
     };
     const product = settings.products.find((candidate) => candidate.id === r.productId);
     const runStyle = r.nonInventoryStyle ?? product?.style;
@@ -588,7 +628,7 @@ export function validateProductionIssues(
       ?? (linkedBrew ? addDays(linkedBrew.date, fallbackLeadDays) : physicalReady);
     const tankLabel = physicalTank?.number ?? t?.number ?? linkedBrew?.tankId ?? tankId;
     if (readyDate && r.date < readyDate && !r.earlyPackagingOverride && !options?.allowEarlyPackaging)
-      { report(`מיכל ${tankLabel}: האריזה שובצה ל-${r.date} לפני מועד ההבשלה ${readyDate}`); continue; }
+      { report(`מיכל ${tankLabel}: האריזה שובצה ל-${r.date} לפני מועד ההבשלה ${readyDate}`, undefined, true); if (!options?.collectOperationalWarnings) continue; }
 
     // During scheduling the planner can place the future brew on a packaging day
     // before choosing crates/kegs. Type-dependent validation is deferred until
@@ -611,9 +651,9 @@ export function validateProductionIssues(
     // each day's separate physical capacity gate. Kegs-only splits stay blocked.
     const allBottleDays = history.every((entry) => entry.type === "crates");
     if (!allowExceptions && dates.length > 1 && types.size < 2 && !allBottleDays)
-      { report(`מיכל ${tankLabel}: פיצול לימים שונים מותר רק בין בקבוקים לחביות, או בשני ימי בקבוקים`); continue; }
+      { report(`מיכל ${tankLabel}: פיצול לימים שונים מותר רק בין בקבוקים לחביות, או בשני ימי בקבוקים`, undefined, true); if (!options?.collectOperationalWarnings) continue; }
     if (!allowExceptions && dates.length > 2)
-      { report(`מיכל ${tankLabel}: ניתן לפצל לכל היותר לשני ימי אריזה`); continue; }
+      { report(`מיכל ${tankLabel}: ניתן לפצל לכל היותר לשני ימי אריזה`, undefined, true); if (!options?.collectOperationalWarnings) continue; }
 
     const unitLiters = p ? litersPerUnit(p) : runType === "crates" ? 24 * 0.33 : 20;
     used.set(cycleKey, (used.get(cycleKey) ?? 0) + r.remaining * unitLiters);
@@ -693,7 +733,7 @@ export function validateProductionIssues(
       (sameDeclaredPhysicalBatch || matchingPhysicalDate || inferredPhysicalLegacy) &&
       !nextBrewAlreadyStarted;
     if (r.emptyTank && !currentPhysicalBatch && cycleLiters - used.get(cycleKey)! >= 20)
-      { report(`מיכל ${tankLabel}: לא ניתן לסמן סיום — נשארת כמות שניתנת לאריזה מהמחזור`); continue; }
+      { report(`מיכל ${tankLabel}: לא ניתן לסמן סיום — נשארת כמות שניתנת לאריזה מהמחזור`, undefined, true); continue; }
   }
   return issues;
 }
@@ -746,7 +786,7 @@ export function proposePendingPackagingVolumeCorrection(
 /** Legacy single-message interface retained for direct form validation. */
 export function validateProduction(
   plans: WeekPlan[], settings: Settings, tanks: Tank[], actuals: Actual[],
-  today: string, options?: { allowEarlyPackaging?: boolean },
+  today: string, options?: { allowEarlyPackaging?: boolean; sources?: TankSource[] },
 ): string | null {
   return validateProductionIssues(plans, settings, tanks, actuals, today, options)[0]?.message ?? null;
 }
@@ -866,6 +906,7 @@ export function validateBrewReleaseIssues(
   actuals: Actual[],
   today: string,
   editedWeekId?: string,
+  options?: { collectOperationalWarnings?: boolean },
 ): PlanningValidationIssue[] {
   const issues: PlanningValidationIssue[] = [];
   const releases = tankReleases(sources, tanks, plans, settings, actuals, today);
@@ -879,7 +920,7 @@ export function validateBrewReleaseIssues(
 
   for (const b of plans.filter((w) => !editedWeekId || w.id === editedWeekId).flatMap((w) => w.brews).filter((b) => b.date >= today)) {
     if (!b.tankId) continue;
-    const report = (message: string) => issues.push({ key: `brew:${b.id}`, message });
+    const report = (message: string, operational = false) => issues.push({ key: `brew:${b.id}`, message, ...(operational ? { operational: true } : {}) });
     const tank = tanks.find((t) => t.id === b.tankId);
     const source = sources.find((s) => s.id === b.tankId);
     // Validate the FUTURE planned cycle against the tank's estimated brew
@@ -890,7 +931,7 @@ export function validateBrewReleaseIssues(
     if (!workLiters)
       { report(`למיכל ${source?.tankNumber ?? tank?.number ?? b.tankId} חסר נפח עבודה ולא ניתן היה לחשב אומדן`); continue; }
     if (b.liters > workLiters)
-      { report(`מיכל ${source?.tankNumber ?? tank?.number ?? b.tankId}: תוכננו ${Math.round(b.liters)} ל׳, אבל נפח העבודה המחושב לבישול ${b.style} הוא ${Math.round(workLiters)} ל׳`); continue; }
+      { report(`מיכל ${source?.tankNumber ?? tank?.number ?? b.tankId}: תוכננו ${Math.round(b.liters)} ל׳, אבל נפח העבודה המחושב לבישול ${b.style} הוא ${Math.round(workLiters)} ל׳`, true); if (!options?.collectOperationalWarnings) continue; }
 
     const release = releases.find((r) => r.tankId === b.tankId);
     const cycles = reconcilePhysicalCycleEmptying(
