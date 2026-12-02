@@ -456,6 +456,7 @@ export function normalizeEmptyTankFlagsForSchedule(plan: WeekPlan): WeekPlan {
 export type PlanningValidationIssue = {
   key: string;
   message: string;
+  operational?: boolean;
   /** Structured corrective action, not parsed from a translated error string.
    * Only offered for a specific, unexecuted packaging commitment. */
   volumeAdjustment?: {
@@ -554,8 +555,8 @@ export function validateProductionIssues(
     // without brewId even though the source is an unambiguous planned brew.
     // Resolve that narrow case from tank + style + chronology before treating
     // it as legacy physical-tank packaging.
-    const report = (message: string, volumeAdjustment?: PlanningValidationIssue["volumeAdjustment"]) => {
-      issues.push({ key: `pack:${r.week}:${r.id ?? r.key}`, message, ...(volumeAdjustment ? { volumeAdjustment } : {}) });
+    const report = (message: string, volumeAdjustment?: PlanningValidationIssue["volumeAdjustment"], operational = false) => {
+      issues.push({ key: `pack:${r.week}:${r.id ?? r.key}`, message, ...(operational || volumeAdjustment ? { operational: true } : {}), ...(volumeAdjustment ? { volumeAdjustment } : {}) });
     };
     const product = settings.products.find((candidate) => candidate.id === r.productId);
     const runStyle = r.nonInventoryStyle ?? product?.style;
@@ -627,7 +628,7 @@ export function validateProductionIssues(
       ?? (linkedBrew ? addDays(linkedBrew.date, fallbackLeadDays) : physicalReady);
     const tankLabel = physicalTank?.number ?? t?.number ?? linkedBrew?.tankId ?? tankId;
     if (readyDate && r.date < readyDate && !r.earlyPackagingOverride && !options?.allowEarlyPackaging)
-      { report(`מיכל ${tankLabel}: האריזה שובצה ל-${r.date} לפני מועד ההבשלה ${readyDate}`); if (!options?.collectOperationalWarnings) continue; }
+      { report(`מיכל ${tankLabel}: האריזה שובצה ל-${r.date} לפני מועד ההבשלה ${readyDate}`, undefined, true); if (!options?.collectOperationalWarnings) continue; }
 
     // During scheduling the planner can place the future brew on a packaging day
     // before choosing crates/kegs. Type-dependent validation is deferred until
@@ -650,9 +651,9 @@ export function validateProductionIssues(
     // each day's separate physical capacity gate. Kegs-only splits stay blocked.
     const allBottleDays = history.every((entry) => entry.type === "crates");
     if (!allowExceptions && dates.length > 1 && types.size < 2 && !allBottleDays)
-      { report(`מיכל ${tankLabel}: פיצול לימים שונים מותר רק בין בקבוקים לחביות, או בשני ימי בקבוקים`); if (!options?.collectOperationalWarnings) continue; }
+      { report(`מיכל ${tankLabel}: פיצול לימים שונים מותר רק בין בקבוקים לחביות, או בשני ימי בקבוקים`, undefined, true); if (!options?.collectOperationalWarnings) continue; }
     if (!allowExceptions && dates.length > 2)
-      { report(`מיכל ${tankLabel}: ניתן לפצל לכל היותר לשני ימי אריזה`); if (!options?.collectOperationalWarnings) continue; }
+      { report(`מיכל ${tankLabel}: ניתן לפצל לכל היותר לשני ימי אריזה`, undefined, true); if (!options?.collectOperationalWarnings) continue; }
 
     const unitLiters = p ? litersPerUnit(p) : runType === "crates" ? 24 * 0.33 : 20;
     used.set(cycleKey, (used.get(cycleKey) ?? 0) + r.remaining * unitLiters);
@@ -732,7 +733,7 @@ export function validateProductionIssues(
       (sameDeclaredPhysicalBatch || matchingPhysicalDate || inferredPhysicalLegacy) &&
       !nextBrewAlreadyStarted;
     if (r.emptyTank && !currentPhysicalBatch && cycleLiters - used.get(cycleKey)! >= 20)
-      { report(`מיכל ${tankLabel}: לא ניתן לסמן סיום — נשארת כמות שניתנת לאריזה מהמחזור`); continue; }
+      { report(`מיכל ${tankLabel}: לא ניתן לסמן סיום — נשארת כמות שניתנת לאריזה מהמחזור`, undefined, true); continue; }
   }
   return issues;
 }
@@ -919,7 +920,7 @@ export function validateBrewReleaseIssues(
 
   for (const b of plans.filter((w) => !editedWeekId || w.id === editedWeekId).flatMap((w) => w.brews).filter((b) => b.date >= today)) {
     if (!b.tankId) continue;
-    const report = (message: string) => issues.push({ key: `brew:${b.id}`, message });
+    const report = (message: string, operational = false) => issues.push({ key: `brew:${b.id}`, message, ...(operational ? { operational: true } : {}) });
     const tank = tanks.find((t) => t.id === b.tankId);
     const source = sources.find((s) => s.id === b.tankId);
     // Validate the FUTURE planned cycle against the tank's estimated brew
@@ -930,7 +931,7 @@ export function validateBrewReleaseIssues(
     if (!workLiters)
       { report(`למיכל ${source?.tankNumber ?? tank?.number ?? b.tankId} חסר נפח עבודה ולא ניתן היה לחשב אומדן`); continue; }
     if (b.liters > workLiters)
-      { report(`מיכל ${source?.tankNumber ?? tank?.number ?? b.tankId}: תוכננו ${Math.round(b.liters)} ל׳, אבל נפח העבודה המחושב לבישול ${b.style} הוא ${Math.round(workLiters)} ל׳`); if (!options?.collectOperationalWarnings) continue; }
+      { report(`מיכל ${source?.tankNumber ?? tank?.number ?? b.tankId}: תוכננו ${Math.round(b.liters)} ל׳, אבל נפח העבודה המחושב לבישול ${b.style} הוא ${Math.round(workLiters)} ל׳`, true); if (!options?.collectOperationalWarnings) continue; }
 
     const release = releases.find((r) => r.tankId === b.tankId);
     const cycles = reconcilePhysicalCycleEmptying(
