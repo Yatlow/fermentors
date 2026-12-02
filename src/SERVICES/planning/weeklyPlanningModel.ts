@@ -660,7 +660,7 @@ export function buildWeeklyPlanningModel(args: {
   const rows = {} as Record<WeeklyStage, Map<string, WeeklySkuState>>;
   for (const stage of stages) {
     forecasts[stage] = dailyForecast(normalized, pallets, tanks, plansAtStage(forecastPlans, week, stage), actuals, today, holidays, false, shipments,
-      { conditionalCurrentWeekPackaging: week === weekStart(today) });
+      { conditionalCurrentWeekPackaging: week >= weekStart(today) });
     rows[stage] = skuRows(normalized, forecasts[stage], weekEnd);
   }
   const weekStartRows = buildWeekStartProjection({ settings, pallets, plans, actuals, today, week, actualShipments: shipments });
