@@ -14,7 +14,7 @@ import { displayStyle, isCoreStyle } from "../../SERVICES/planning/planningPrese
 import { buildWeeklyPlanningModel } from "../../SERVICES/planning/weeklyPlanningModel";
 import type { RecommendationEvidence, RecommendationKind } from "../../SERVICES/planning/recommendationAudit";
 import { brewSizeLabel, weekday } from "../../SERVICES/planning/productionCycle";
-import { reconcileEditedPackagingEmptying, splitWeeklyCrateRuns } from "../../SERVICES/planning/packagingEmptying";
+import { reconcileEditedPackagingEmptying, splitWeeklyCrateRuns, overduePendingPackaging } from "../../SERVICES/planning/packagingEmptying";
 import { shipmentMatchesForPlans } from "../../SERVICES/planning/shipmentActuals";
 import PlanningWeeklyRecommendations from "./PlanningWeeklyRecommendations";
 import "./planningPackagingModal.css";
@@ -608,6 +608,9 @@ export default function PlanningWeeklyRecommendationsEnhanced(props: Props) {
             for (const row of rows) {
                 const p = product(row.productId);
                 const tank = packagingTankById(row.tankId);
+                // The previous batch can be absent from the live tank pool.
+                // Its executed row is kept by the central actuals merge; never
+                // reinterpret it as a decision for the replacement batch.
                 if (!p || !tank || !sameStyle(p.style, packStyle) || !sameStyle(tank.style, packStyle)) continue;
                 const max = maxQuantityForRow(row);
                 const quantity = Math.max(row.completed, Math.min(row.quantity, max));
@@ -656,6 +659,20 @@ export default function PlanningWeeklyRecommendationsEnhanced(props: Props) {
             // Keep the UI quantity as a weekly total, but never persist a single
             // dated crate run exceeding that day's physical packing capacity.
             // Multiple undated runs are assigned to distinct days in the board.
+            const completed = new Map(current.packaging
+                .filter((run) => !!run.id)
+                .map((run) => [run.id!, completedForPlan(run)] as const));
+            const overdue = overduePendingPackaging(edited, completed, today, selectedWeek);
+            if (overdue.length) {
+                const details = overdue.map((run) =>
+                    `מיכל ${run.tankNumber ?? "לא ידוע"}: ${fmt(run.quantity - (completed.get(run.id ?? "") ?? 0))} ${productForPlan(run)?.type === "crates" ? "ארגזים" : "חביות"} · ${shortDate(run.date!)}`
+                ).join("\n");
+                if (!window.confirm(`נותרו אריזות שלא דווחו כבוצעו בתאריכים שכבר עברו:\n${details}\n\nלהחזיר את היתרות לשיבוץ השבועי ללא תאריך? דיווחים שכבר בוצעו יישמרו בתאריך המקורי בפועל. לאחר השמירה יש לשבץ את יתרת האריזה בלוח היומי.`)) return;
+                const overdueSet = new Set(overdue);
+                for (let index = 0; index < edited.length; index++) {
+                    if (overdueSet.has(edited[index])) edited[index] = { ...edited[index], date: undefined };
+                }
+            }
             const split = splitWeeklyCrateRuns(edited, settings.products);
             const prepared = recomputeEmptyFlags([...untouched, ...split]);
             if (prepared.confirmations.length) {
@@ -734,15 +751,19 @@ export default function PlanningWeeklyRecommendationsEnhanced(props: Props) {
                             const p = product(row.productId);
                             const styleTanks = tanksForStyle(packStyle!);
                             const max = maxQuantityForRow(row);
+                            const original = row.originalId ? current.packaging.find((run) => run.id === row.originalId) : undefined;
+                            const historical = row.completed > 0 && row.quantity === row.completed;
+                            const missingSelection = !!row.tankId && !styleTanks.some((tank) => tank.id === row.tankId);
                             return <div className="bp-pack-modal-row" key={row.key}>
                                 <label>סוג אריזה
-                                    <select value={row.productId} onChange={(event) => updateRow(row.key, { productId: event.target.value })}>
+                                    <select value={row.productId} disabled={historical} onChange={(event) => updateRow(row.key, { productId: event.target.value })}>
                                         {styleProducts(packStyle!).map((item) => <option key={item.id} value={item.id}>{item.type === "crates" ? "ארגזים" : "חביות"}</option>)}
                                     </select>
                                 </label>
                                 <label>מיכל
-                                    <select value={row.tankId} onChange={(event) => updateRow(row.key, { tankId: event.target.value })}>
+                                    <select value={row.tankId} disabled={historical} onChange={(event) => updateRow(row.key, { tankId: event.target.value })}>
                                         <option value="">בחר מיכל</option>
+                                        {missingSelection && <option value={row.tankId}>מיכל {original?.tankNumber ?? row.tankId} · אצווה {original?.batchNumber ?? "לא ידועה"}{historical ? " · בוצע" : " · אינו זמין כרגע"}</option>}
                                         {styleTanks.map((tank) => <option key={tank.id} value={tank.id}>{tankLabel(tank, packStyle!)}</option>)}
                                     </select>
                                 </label>
