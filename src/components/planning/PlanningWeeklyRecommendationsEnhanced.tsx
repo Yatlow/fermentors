@@ -430,6 +430,34 @@ export default function PlanningWeeklyRecommendationsEnhanced(props: Props) {
         return Math.max(0, row.quantity - row.completed);
     }
 
+    // A live tank's cumulative packaging totals can be ahead of packagingLog.
+    // Use them only to explain the discrepancy, never to invent an actual
+    // report or a date. The existing volume model already deducts the higher
+    // verified cumulative volume; a still-open planned row can therefore
+    // reserve the same liters again until the logs are reconciled.
+    function packagingEvidenceGap(row: PackRow) {
+        const p = product(row.productId);
+        const tank = packagingTankById(row.tankId);
+        if (!p || !tank || tank.id.startsWith("planned:") || pendingUnits(row) <= 0) return null;
+        const normalizeBatch = (value: unknown) => String(value ?? "").replace("#", "").trim();
+        const batch = normalizeBatch(tank.batch);
+        const source = props.sources.find((item) => item.id === tank.id &&
+            normalizeBatch(item.batchNumber) === batch);
+        if (!source || !batch) return null;
+        const liters = Number(p.type === "kegs" ? source.currentData?.kegs : source.currentData?.crates);
+        if (!Number.isFinite(liters) || liters <= 0) return null;
+        const cumulative = liters / litersPerUnit(p);
+        const logged = actuals.filter((item) =>
+            String(item.tankNumber ?? "").trim() === String(tank.number).trim() &&
+            normalizeBatch(item.batchNumber) === batch &&
+            sameStyle(item.beerStyle ?? "", p.style) &&
+            item.packagingType === (p.type === "crates" ? "bottles" : "kegs"))
+            .reduce((sum, item) => sum + (Number(item.quantity) || 0) /
+                (p.type === "crates" && item.unit === "בקבוקים" ? 24 : 1), 0);
+        const gap = cumulative - logged;
+        return gap >= 0.99 ? { cumulative, logged, gap } : null;
+    }
+
     function defaultQuantityForSelection(productId: string, tankId: string, currentRows: PackRow[], excludeKey?: string, completed = 0) {
         const p = product(productId);
         if (!p || !tankId) return completed;
@@ -753,6 +781,7 @@ export default function PlanningWeeklyRecommendationsEnhanced(props: Props) {
                             const max = maxQuantityForRow(row);
                             const original = row.originalId ? current.packaging.find((run) => run.id === row.originalId) : undefined;
                             const historical = row.completed > 0 && row.quantity === row.completed;
+                            const evidenceGap = packagingEvidenceGap(row);
                             const missingSelection = !!row.tankId && !styleTanks.some((tank) => tank.id === row.tankId);
                             return <div className="bp-pack-modal-row" key={row.key}>
                                 <label>סוג אריזה
@@ -779,6 +808,7 @@ export default function PlanningWeeklyRecommendationsEnhanced(props: Props) {
                                     />
                                     <small>{p?.type === "crates" ? "ארגזים" : "חביות"} · עד {fmt(max)}{row.completed > 0 ? ` · ${fmt(row.completed)} כבר בוצעו` : ""}{p?.type === "crates" && row.quantity > MAX_CRATES_PER_RUN ? ` · ${Math.ceil(row.quantity / MAX_CRATES_PER_RUN)} ימי אריזה (חלוקה אוטומטית)` : ""}</small>
                                 </label>
+                                {evidenceGap && <small role="status" className="bp-alert">נתוני המיכל: {fmt(evidenceGap.cumulative)} · יומן האריזה: {fmt(evidenceGap.logged)}. פער של {fmt(evidenceGap.gap)} {p?.type === "crates" ? "ארגזים" : "חביות"}; ייתכן שכמות זו כבר נוכתה מהנפח אך עדיין משוריינת בתכנון. יש לבדוק את דיווחי האריזה והסנכרון לפני שינוי היתרה.</small>}
                                 <button type="button" className="bp-pack-remove" onClick={() => removeRow(row.key)}>{row.completed > 0 ? "השאר רק את מה שבוצע" : "הסר"}</button>
                             </div>;
                         })}
