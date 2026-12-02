@@ -494,7 +494,7 @@ export function validateProductionIssues(
   tanks: Tank[],
   actuals: Actual[],
   today: string,
-  options?: { allowEarlyPackaging?: boolean; sources?: TankSource[] },
+  options?: { allowEarlyPackaging?: boolean; sources?: TankSource[]; datedOnly?: boolean; collectOperationalWarnings?: boolean },
 ): PlanningValidationIssue[] {
   const issues: PlanningValidationIssue[] = [];
   // Actual production plus an authoritative closed physical batch supersedes
@@ -537,9 +537,9 @@ export function validateProductionIssues(
     });
   };
   const inventoryRuns = openRuns(plans, settings.products, actuals)
-    .filter((r) => r.remaining > 0 && (!r.date || r.date >= today) && !closedPhysicalRun(r));
+    .filter((r) => r.remaining > 0 && (!r.date || r.date >= today) && (!options?.datedOnly || !!r.date) && !closedPhysicalRun(r));
   const specialRuns = plans.flatMap((week) => (week.packaging ?? [])
-    .filter((run) => !!run.nonInventoryStyle && !!run.nonInventoryType && run.quantity > 0 && (!run.date || run.date >= today))
+    .filter((run) => !!run.nonInventoryStyle && !!run.nonInventoryType && run.quantity > 0 && (!run.date || run.date >= today) && (!options?.datedOnly || !!run.date))
     .map((run, index) => ({ ...run, remaining: run.quantity, week: week.id, key: run.id ?? `${week.id}:special:${index}` })));
   const runs = [...inventoryRuns, ...specialRuns.filter((run) => !closedPhysicalRun(run))]
     .sort((a, b) => (a.date ?? "").localeCompare(b.date ?? ""));
@@ -627,7 +627,7 @@ export function validateProductionIssues(
       ?? (linkedBrew ? addDays(linkedBrew.date, fallbackLeadDays) : physicalReady);
     const tankLabel = physicalTank?.number ?? t?.number ?? linkedBrew?.tankId ?? tankId;
     if (readyDate && r.date < readyDate && !r.earlyPackagingOverride && !options?.allowEarlyPackaging)
-      { report(`מיכל ${tankLabel}: האריזה שובצה ל-${r.date} לפני מועד ההבשלה ${readyDate}`); continue; }
+      { report(`מיכל ${tankLabel}: האריזה שובצה ל-${r.date} לפני מועד ההבשלה ${readyDate}`); if (!options?.collectOperationalWarnings) continue; }
 
     // During scheduling the planner can place the future brew on a packaging day
     // before choosing crates/kegs. Type-dependent validation is deferred until
@@ -650,9 +650,9 @@ export function validateProductionIssues(
     // each day's separate physical capacity gate. Kegs-only splits stay blocked.
     const allBottleDays = history.every((entry) => entry.type === "crates");
     if (!allowExceptions && dates.length > 1 && types.size < 2 && !allBottleDays)
-      { report(`מיכל ${tankLabel}: פיצול לימים שונים מותר רק בין בקבוקים לחביות, או בשני ימי בקבוקים`); continue; }
+      { report(`מיכל ${tankLabel}: פיצול לימים שונים מותר רק בין בקבוקים לחביות, או בשני ימי בקבוקים`); if (!options?.collectOperationalWarnings) continue; }
     if (!allowExceptions && dates.length > 2)
-      { report(`מיכל ${tankLabel}: ניתן לפצל לכל היותר לשני ימי אריזה`); continue; }
+      { report(`מיכל ${tankLabel}: ניתן לפצל לכל היותר לשני ימי אריזה`); if (!options?.collectOperationalWarnings) continue; }
 
     const unitLiters = p ? litersPerUnit(p) : runType === "crates" ? 24 * 0.33 : 20;
     used.set(cycleKey, (used.get(cycleKey) ?? 0) + r.remaining * unitLiters);
