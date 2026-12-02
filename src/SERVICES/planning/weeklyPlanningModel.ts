@@ -139,7 +139,7 @@ function forecastSettings(settings: Settings, today: string): Settings {
   };
 }
 
-function dateWeeklyPackaging(plans: WeekPlan[], tanks: Tank[], settings: Settings): WeekPlan[] {
+function dateWeeklyPackaging(plans: WeekPlan[], tanks: Tank[], settings: Settings, today: string): WeekPlan[] {
   const plannedBrews = plans.flatMap((week) => week.brews ?? []);
   const readyForRun = (run: Plan) => {
     const brewId = resolvePackagingBrewId(run, plans);
@@ -165,11 +165,14 @@ function dateWeeklyPackaging(plans: WeekPlan[], tanks: Tank[], settings: Setting
       .map((d) => d.dispatchDate)
       .filter((date) => date >= week.id && date <= addDays(week.id, 6))
       .sort()[0];
-    const forecastDate = dispatch ?? addDays(week.id, 4);
+    const forecastDate = dispatch && (week.id !== weekStart(today) || dispatch >= today)
+      ? dispatch : addDays(week.id, 4);
     next.packaging = next.packaging.map((run) => {
       if (run.date) return run;
       const tankReady = readyForRun(run);
-      return { ...run, date: tankReady && tankReady > forecastDate ? tankReady : forecastDate };
+      const date = [forecastDate, tankReady ?? forecastDate,
+        ...(week.id === weekStart(today) ? [today] : [])].sort().at(-1)!;
+      return { ...run, date };
     });
     return next;
   });
@@ -650,12 +653,13 @@ export function buildWeeklyPlanningModel(args: {
   const { settings, pallets, tanks, plans, actuals, sources, today, week, holidays, shipments } = args;
   const weekEnd = addDays(week, 6);
   const normalized = forecastSettings(settings, today);
-  const forecastPlans = dateWeeklyPackaging(plans, tanks, settings);
+  const forecastPlans = dateWeeklyPackaging(plans, tanks, settings, today);
   const stages: WeeklyStage[] = ["base", "afterShipment", "afterPackaging", "committed"];
   const forecasts = {} as Record<WeeklyStage, DailyResult>;
   const rows = {} as Record<WeeklyStage, Map<string, WeeklySkuState>>;
   for (const stage of stages) {
-    forecasts[stage] = dailyForecast(normalized, pallets, tanks, plansAtStage(forecastPlans, week, stage), actuals, today, holidays, false, shipments);
+    forecasts[stage] = dailyForecast(normalized, pallets, tanks, plansAtStage(forecastPlans, week, stage), actuals, today, holidays, false, shipments,
+      { conditionalCurrentWeekPackaging: week === weekStart(today) });
     rows[stage] = skuRows(normalized, forecasts[stage], weekEnd);
   }
   const weekStartRows = buildWeekStartProjection({ settings, pallets, plans, actuals, today, week, actualShipments: shipments });
