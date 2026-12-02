@@ -117,6 +117,7 @@ export function forecastUndatedTankReleasePackaging(
   tanks: Tank[],
   settings: Settings,
   today?: string,
+  actuals: Actual[] = [],
 ): WeekPlan[] {
   const eligiblePlans = today ? forecastableProductionPlans(tanks, plans, today) : plans;
   const cycleIdentity = (run: PackagingPlan) => {
@@ -148,7 +149,22 @@ export function forecastUndatedTankReleasePackaging(
     ...week,
     packaging: (week.packaging ?? []).map((run) => {
       if (run.date) {
-        const conditional = today ? conditionalCurrentWeekPackagingDate(run, week.id, tanks, eligiblePlans, settings.products, today) : undefined;
+        // Overdue work alone is not sufficient release evidence. Require real
+        // partial packaging of the same live batch, in either format. This
+        // supports a planned finish after kegs without treating an untouched
+        // expired final-pack plan as proof of an empty tank.
+        const live = tanks.find((tank) => (tank.id === run.tankId ||
+          String(tank.number) === String(run.tankNumber ?? run.tankId)) &&
+          !!normalizedBatch(run.batchNumber) && normalizedBatch(tank.batch) === normalizedBatch(run.batchNumber));
+        const hasActual = !!live && !!today && actuals.some((actual) => {
+          const date = actualDate(actual);
+          return !!date && date >= live.brewed && date <= today &&
+            String(actual.tankNumber ?? "").trim() === String(live.number).trim() &&
+            normalizedBatch(actual.batchNumber) === normalizedBatch(live.batch) &&
+            sameStyle(actual.beerStyle ?? "", live.style) &&
+            ["kegs", "bottles"].includes(String(actual.packagingType ?? "")) && num(actual.quantity) > 0;
+        });
+        const conditional = today && hasActual ? conditionalCurrentWeekPackagingDate(run, week.id, tanks, eligiblePlans, settings.products, today) : undefined;
         return conditional ? { ...run, date: conditional } : run;
       }
       if (!run.tankId) return run;
@@ -216,7 +232,7 @@ export function tankReleases(
   actuals: Actual[],
   today: string,
 ): Release[] {
-  const releasePlans = forecastUndatedTankReleasePackaging(plans, tanks, settings, today);
+  const releasePlans = forecastUndatedTankReleasePackaging(plans, tanks, settings, today, actuals);
   const schedules = projectTankSchedules(releasePlans, settings, today, tanks);
   // Actual allocation must follow the original saved decisions. Re-date only
   // the pending balance in the prospective release view, never historical work.
@@ -927,7 +943,7 @@ export function validateBrewReleaseIssues(
   // physical batch for a subsequent Monday brew, without persisting a guessed
   // packaging date. Previously the release check used the undated raw plan
   // and saw that old batch as occupying the tank forever.
-  const releasePlans = forecastUndatedTankReleasePackaging(plans, tanks, settings, today);
+  const releasePlans = forecastUndatedTankReleasePackaging(plans, tanks, settings, today, actuals);
   const schedules = projectTankSchedules(releasePlans, settings, today, tanks);
 
   for (const b of plans.filter((w) => !editedWeekId || w.id === editedWeekId).flatMap((w) => w.brews).filter((b) => b.date >= today)) {
