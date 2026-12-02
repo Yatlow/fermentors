@@ -77,11 +77,11 @@ export function validatePlanningDecisionChange(args: {
   if (changed("packaging")) {
     const earlierProduction = validateProductionIssues(
       productionScope(before), settings,
-      futureTanks(tanks, before, settings), actuals, today,
+      futureTanks(tanks, before, settings), actuals, today, { sources },
     );
     const afterProduction = validateProductionIssues(
       productionScope(after), settings,
-      futureTanks(tanks, after, settings), actuals, today,
+      futureTanks(tanks, after, settings), actuals, today, { sources },
     );
     const introducedProduction = newViolations(earlierProduction, afterProduction);
     if (introducedProduction) return introducedProduction.message;
