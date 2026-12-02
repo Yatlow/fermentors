@@ -640,7 +640,7 @@ test("Dec 2: tank 11 current-week overdue final packaging reserves beer and rele
   const live = { id: "tank11", number: "11", style: "IPA", batch: "1618", brewed: "2026-11-10", ready: "2026-12-01", liters: 1943, cold: true };
   const source = { id: live.id, tankNumber: "11", batchNumber: live.batch, brewDate: live.brewed, beerStyle: live.style, action: 1 };
   const ipa = { ...products[0], id: "ipa-crates", sku: "ipa-crates", style: "IPA", type: "crates" as const, monthly: 500, tempo: 100, tempoDate: today };
-  const localSettings = { ...settings, products: [ipa] };
+  const localSettings: Settings = { products: [ipa], targetWeeks: 2, preferredRuns: 5, lossPercent: 10, revision: 0 };
   const current = { ...week(), id: "2026-11-29", packaging: [
     { id: "11-crates", productId: ipa.id, quantity: 245, tankId: live.id, tankNumber: live.number, batchNumber: live.batch, date: "2026-12-01", emptyTank: true },
   ] };
