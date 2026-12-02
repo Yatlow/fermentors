@@ -575,28 +575,10 @@ export default function PlanningWeeklyRecommendationsEnhanced(props: Props) {
                 nextEdited.quantity = defaultQuantityForSelection(nextEdited.productId, nextEdited.tankId, currentRows, key, nextEdited.completed);
             }
 
-            let nextRows = currentRows.map((row) => row.key === key ? nextEdited : row);
-            if (patch.quantity !== undefined && nextEdited.tankId) {
-                const capacity = model.tankAvailableLiters.get(nextEdited.tankId)
-                    ?? packagingTankById(nextEdited.tankId)?.liters
-                    ?? 0;
-                const editedProduct = product(nextEdited.productId);
-                if (!editedProduct) return nextRows;
-
-                // The edited row wins. Rebalance the other packaging rows from
-                // the same tank against whatever volume remains.
-                let remaining = Math.max(0, capacity - pendingUnits(nextEdited) * litersPerUnit(editedProduct));
-                nextRows = nextRows.map((row, index) => {
-                    if (index === editedIndex || row.tankId !== nextEdited.tankId) return row;
-                    const p = product(row.productId);
-                    if (!p) return row;
-                    const maxPending = Math.max(0, Math.floor((remaining + 1e-8) / litersPerUnit(p)));
-                    const clampedPending = Math.min(pendingUnits(row), maxPending);
-                    remaining = Math.max(0, remaining - clampedPending * litersPerUnit(p));
-                    return clampedPending === pendingUnits(row) ? row : { ...row, quantity: row.completed + clampedPending };
-                });
-            }
-            return nextRows;
+            // Preserve the planner's other decisions. An estimate is not a
+            // license to silently reduce another row; the shared save gate
+            // reports the combined volume warning instead.
+            return currentRows.map((row) => row.key === key ? nextEdited : row);
         });
     }
 
@@ -640,8 +622,7 @@ export default function PlanningWeeklyRecommendationsEnhanced(props: Props) {
                 // Its executed row is kept by the central actuals merge; never
                 // reinterpret it as a decision for the replacement batch.
                 if (!p || !tank || !sameStyle(p.style, packStyle) || !sameStyle(tank.style, packStyle)) continue;
-                const max = maxQuantityForRow(row);
-                const quantity = Math.max(row.completed, Math.min(row.quantity, max));
+                const quantity = Math.max(row.completed, row.quantity);
                 if (quantity <= 0) continue;
                 const originalRun = row.originalId
                     ? current.packaging.find((run) => run.id === row.originalId)
@@ -799,14 +780,13 @@ export default function PlanningWeeklyRecommendationsEnhanced(props: Props) {
                                 <label>כמות
                                     <TransientNumberInput
                                         min={row.completed}
-                                        max={max}
                                         value={row.quantity}
                                         onNumberChange={(nextValue) => {
                                             const value = Math.max(row.completed, nextValue);
-                                            updateRow(row.key, { quantity: Math.min(value, max) });
+                                            updateRow(row.key, { quantity: value });
                                         }}
                                     />
-                                    <small>{p?.type === "crates" ? "ארגזים" : "חביות"} · עד {fmt(max)}{row.completed > 0 ? ` · ${fmt(row.completed)} כבר בוצעו` : ""}{p?.type === "crates" && row.quantity > MAX_CRATES_PER_RUN ? ` · ${Math.ceil(row.quantity / MAX_CRATES_PER_RUN)} ימי אריזה (חלוקה אוטומטית)` : ""}</small>
+                                    <small>{p?.type === "crates" ? "ארגזים" : "חביות"} · אומדן {fmt(max)}{row.completed > 0 ? ` · ${fmt(row.completed)} כבר בוצעו` : ""}{p?.type === "crates" && row.quantity > MAX_CRATES_PER_RUN ? ` · ${Math.ceil(row.quantity / MAX_CRATES_PER_RUN)} ימי אריזה (חלוקה אוטומטית)` : ""}</small>
                                 </label>
                                 {evidenceGap && <small role="status" className="bp-alert">נתוני המיכל: {fmt(evidenceGap.cumulative)} · יומן האריזה: {fmt(evidenceGap.logged)}. פער של {fmt(evidenceGap.gap)} {p?.type === "crates" ? "ארגזים" : "חביות"}; ייתכן שכמות זו כבר נוכתה מהנפח אך עדיין משוריינת בתכנון. יש לבדוק את דיווחי האריזה והסנכרון לפני שינוי היתרה.</small>}
                                 <button type="button" className="bp-pack-remove" onClick={() => removeRow(row.key)}>{row.completed > 0 ? "השאר רק את מה שבוצע" : "הסר"}</button>
