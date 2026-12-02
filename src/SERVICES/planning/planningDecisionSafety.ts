@@ -119,10 +119,10 @@ export function assessPlanningDecisionChange(args: PlanningDecisionInput, flexib
   // An unrelated old brew-release failure can no longer hide a new future
   // conflict on the same tank or a different tank.
   const oldRelease = validateBrewReleaseIssues(
-    sources, tanks, before, settings, actuals, today,
+    sources, tanks, before, settings, actuals, today, undefined, { collectOperationalWarnings: flexible },
   );
   const afterRelease = validateBrewReleaseIssues(
-    sources, tanks, after, settings, actuals, today,
+    sources, tanks, after, settings, actuals, today, undefined, { collectOperationalWarnings: flexible },
   );
   for (const issue of newViolations(oldRelease, afterRelease)) {
     // Estimated work volume is advisory. Actual overlap and missing release
