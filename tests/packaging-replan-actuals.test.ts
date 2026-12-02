@@ -633,3 +633,44 @@ test("Dec 2: weekly forecast recovers active tank 11 overdue crates and excludes
   const model = buildWeeklyPlanningModel({ settings, pallets: [], tanks: [live], plans: execution, actuals, sources, today, week: current.id, holidays: [], shipments: [] });
   assert.ok(Math.abs(packed(model.forecasts.afterPackaging) - 245) < 0.001);
 });
+
+
+test("Dec 2: tank 11 current-week overdue final packaging reserves beer and releases next Monday consistently", () => {
+  const today = "2026-12-02";
+  const live = { id: "tank11", number: "11", style: "IPA", batch: "1618", brewed: "2026-11-10", ready: "2026-12-01", liters: 1943, cold: true };
+  const source = { id: live.id, tankNumber: "11", batchNumber: live.batch, brewDate: live.brewed, beerStyle: live.style, action: 1 };
+  const ipa = { ...products[0], id: "ipa-crates", sku: "ipa-crates", style: "IPA", type: "crates" as const, monthly: 500, tempo: 100, tempoDate: today };
+  const localSettings: Settings = { products: [ipa], targetWeeks: 2, preferredRuns: 5, lossPercent: 10, revision: 0 };
+  const current = { ...week(), id: "2026-11-29", packaging: [
+    { id: "11-crates", productId: ipa.id, quantity: 245, tankId: live.id, tankNumber: live.number, batchNumber: live.batch, date: "2026-12-01", emptyTank: true },
+  ] };
+  const next = { ...week(), id: "2026-12-06", packaging: [], brews: [] };
+  const plans = [current, next];
+  const partialActuals = [{ id: "11-kegs", date: "2026-12-01", tankNumber: "11", batchNumber: "1618", beerStyle: "IPA", packagingType: "kegs", quantity: 50 }] as Actual[];
+  assert.equal(tankReleases([source], [live], plans, localSettings, [], today)[0].date, null);
+  const release = tankReleases([source], [live], plans, localSettings, partialActuals, today)[0];
+  assert.equal(release.emptyDate, "2026-12-03");
+  assert.equal(release.date, "2026-12-07");
+  const model = buildWeeklyPlanningModel({ settings: localSettings, pallets: [], tanks: [live], plans, actuals: partialActuals, sources: [source], today, week: next.id, holidays: [], shipments: [] });
+  assert.equal(model.packagingRecommendation.some((run) => run.tankId === live.id), false);
+  assert.ok(model.brewTankOptions.some((run) => run.tankId === live.id));
+  assert.equal(current.packaging[0].date, "2026-12-01", "projection never changes the stored date");
+  const partial = [{ ...current, packaging: [{ ...current.packaging[0], quantity: 100, emptyTank: false }] }, next];
+  assert.equal(tankReleases([source], [live], partial, localSettings, partialActuals, today)[0].date, null);
+  const wrong = [{ ...current, packaging: [{ ...current.packaging[0], batchNumber: "9999" }] }, next];
+  assert.equal(tankReleases([source], [live], wrong, localSettings, partialActuals, today)[0].date, null);
+  const assigned = { ...next, brews: [{ id: "next-brew", tankId: live.id, style: "IPA", date: "2026-12-07", liters: 3000 }] };
+  assert.equal(validateBrewReleases([source], [live], [current, assigned], localSettings, partialActuals, today), null);
+});
+
+test("closed numeric legacy tank with an exact earlier report drops a split leftover without rewriting actual history", () => {
+  const current = { ...week(), id: "2026-11-29", packaging: [
+    { id: "9-old", productId: "pils-crates", quantity: 228, tankId: "9", batchNumber: "1617", date: "2026-11-30" },
+    { id: "9-left", productId: "pils-crates", quantity: 31, tankId: "9", batchNumber: "1617", date: "2026-12-01" },
+  ] };
+  const actuals = [{ id: "a9", date: "2026-11-30", tankNumber: "9", batchNumber: "1617", beerStyle: "Pils", packagingType: "bottles", quantity: 228 }] as Actual[];
+  const sources = [{ id: "physical-nine", tankNumber: "9", batchNumber: "1617", tankStatus: true, action: 3 }];
+  const result = plansAfterActualPackagingCompletion([current], products, actuals, sources);
+  assert.equal(result[0].packaging[1].quantity, 0);
+  assert.equal(current.packaging[1].quantity, 31);
+});

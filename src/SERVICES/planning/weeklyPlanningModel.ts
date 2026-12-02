@@ -17,6 +17,7 @@ import {
 } from "./planningEngine";
 import {
   actualDate,
+  conditionalCurrentWeekPackagingDate,
   dailyForecast,
   futureTanks,
   forecastableProductionPlans,
@@ -249,12 +250,12 @@ function remainingTankLiters(
   // same physical cycle (including later weeks). Previously only earlier weeks
   // were deducted: the engine could recommend a full tank that was already
   // reserved for a later week, then the save validator correctly rejected it.
-  const otherPlans = plans.map((w) => w.id === selectedWeek ? { ...w, packaging: [] } : w);
-  for (const run of openRuns(otherPlans, products, actuals)) {
+  const eligiblePlans = forecastableProductionPlans([tank], plans, today);
+  for (const run of openRuns(plans, products, actuals)) {
     if (run.remaining <= 0 || run.week === selectedWeek) continue;
     // An overdue, unexecuted packing commitment does not consume physical
     // beer. Completed actuals are already reflected by tanksFrom().liters.
-    if ((run.date && run.date < today) ||
+    if ((run.date && run.date < today && !conditionalCurrentWeekPackagingDate(run, run.week, [tank], eligiblePlans, products, today)) ||
         (!run.date && addDays(run.week, 6) < today)) continue;
     const linkedId = resolvePackagingBrewId(run, plans);
     const belongs = brewId
@@ -274,7 +275,7 @@ function remainingTankLiters(
               (!linkedBatch || linkedBatch === physicalBatch) &&
               (!runBatch || runBatch === physicalBatch);
           })()
-        : !!run.tankId && run.tankId === tank.id &&
+        : (run.tankId === tank.id || String(run.tankNumber ?? run.tankId) === String(tank.number)) &&
           (!normalizedBatchForPlanning(run.batchNumber) ||
             normalizedBatchForPlanning(run.batchNumber) === normalizedBatchForPlanning(tank.batch));
     // A tank may be reused. Neither an old batch snapshot nor an undated
@@ -659,13 +660,13 @@ export function buildWeeklyPlanningModel(args: {
   const rows = {} as Record<WeeklyStage, Map<string, WeeklySkuState>>;
   for (const stage of stages) {
     forecasts[stage] = dailyForecast(normalized, pallets, tanks, plansAtStage(forecastPlans, week, stage), actuals, today, holidays, false, shipments,
-      { conditionalCurrentWeekPackaging: week === weekStart(today) });
+      { conditionalCurrentWeekPackaging: week >= weekStart(today) });
     rows[stage] = skuRows(normalized, forecasts[stage], weekEnd);
   }
   const weekStartRows = buildWeekStartProjection({ settings, pallets, plans, actuals, today, week, actualShipments: shipments });
   const shipment = buildShipmentRecommendation(normalized, weekStartRows);
   const packaging = buildPackagingRecommendation(normalized, rows.afterShipment, tanks, plans, actuals, sources, week, weekEnd, today);
-  const brew = buildBrewRecommendation(normalized, rows.afterPackaging, tanks, forecastPlans, actuals, sources, today, week, weekEnd);
+  const brew = buildBrewRecommendation(normalized, rows.afterPackaging, tanks, plans, actuals, sources, today, week, weekEnd);
   const productionPlans = forecastableProductionPlans(tanks, plans, today);
   const packagingTankPool = futureTanks(tanks, productionPlans, settings);
   const allPackagingProducts = normalized.products.filter((p) => p.monthly > 0);
