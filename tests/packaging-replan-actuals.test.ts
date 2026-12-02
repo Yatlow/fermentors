@@ -646,19 +646,21 @@ test("Dec 2: tank 11 current-week overdue final packaging reserves beer and rele
   ] };
   const next = { ...week(), id: "2026-12-06", packaging: [], brews: [] };
   const plans = [current, next];
-  const release = tankReleases([source], [live], plans, localSettings, [], today)[0];
+  const partialActuals = [{ id: "11-kegs", date: "2026-12-01", tankNumber: "11", batchNumber: "1618", beerStyle: "IPA", packagingType: "kegs", quantity: 50 }] as Actual[];
+  assert.equal(tankReleases([source], [live], plans, localSettings, [], today)[0].date, null);
+  const release = tankReleases([source], [live], plans, localSettings, partialActuals, today)[0];
   assert.equal(release.emptyDate, "2026-12-03");
   assert.equal(release.date, "2026-12-07");
-  const model = buildWeeklyPlanningModel({ settings: localSettings, pallets: [], tanks: [live], plans, actuals: [], sources: [source], today, week: next.id, holidays: [], shipments: [] });
+  const model = buildWeeklyPlanningModel({ settings: localSettings, pallets: [], tanks: [live], plans, actuals: partialActuals, sources: [source], today, week: next.id, holidays: [], shipments: [] });
   assert.equal(model.packagingRecommendation.some((run) => run.tankId === live.id), false);
   assert.ok(model.brewTankOptions.some((run) => run.tankId === live.id));
   assert.equal(current.packaging[0].date, "2026-12-01", "projection never changes the stored date");
   const partial = [{ ...current, packaging: [{ ...current.packaging[0], quantity: 100, emptyTank: false }] }, next];
-  assert.equal(tankReleases([source], [live], partial, localSettings, [], today)[0].date, null);
+  assert.equal(tankReleases([source], [live], partial, localSettings, partialActuals, today)[0].date, null);
   const wrong = [{ ...current, packaging: [{ ...current.packaging[0], batchNumber: "9999" }] }, next];
-  assert.equal(tankReleases([source], [live], wrong, localSettings, [], today)[0].date, null);
+  assert.equal(tankReleases([source], [live], wrong, localSettings, partialActuals, today)[0].date, null);
   const assigned = { ...next, brews: [{ id: "next-brew", tankId: live.id, style: "IPA", date: "2026-12-07", liters: 3000 }] };
-  assert.equal(validateBrewReleases([source], [live], [current, assigned], localSettings, [], today), null);
+  assert.equal(validateBrewReleases([source], [live], [current, assigned], localSettings, partialActuals, today), null);
 });
 
 test("closed numeric legacy tank with an exact earlier report drops a split leftover without rewriting actual history", () => {
