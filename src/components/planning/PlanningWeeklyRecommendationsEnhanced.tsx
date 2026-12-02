@@ -177,8 +177,8 @@ export default function PlanningWeeklyRecommendationsEnhanced(props: Props) {
     }, [hasPackagingDecision, disabled, saving, replacementPackagingRecommendations.length, selectedWeek]);
 
     const openedRuns = useMemo(
-        () => openRuns(plans, settings.products, actuals).filter((run) => run.week === selectedWeek),
-        [plans, settings.products, actuals, selectedWeek],
+        () => openRuns(historyPlans, settings.products, actuals).filter((run) => run.week === selectedWeek),
+        [historyPlans, settings.products, actuals, selectedWeek],
     );
 
     const specialProductId = (style: string, type: "crates" | "kegs") => `noninventory:${encodeURIComponent(style)}:${type}`;
@@ -628,15 +628,16 @@ export default function PlanningWeeklyRecommendationsEnhanced(props: Props) {
                     ? current.packaging.find((run) => run.id === row.originalId)
                     : undefined;
                 // A live physical batch can also have a canonical brewId.
+                const sameCycle = !!originalRun && cycleIdForRun(originalRun) === row.tankId;
                 const brewId = tank.id.startsWith("planned:")
-                    ? tank.id.slice("planned:".length) : originalRun?.brewId;
+                    ? tank.id.slice("planned:".length) : sameCycle ? originalRun?.brewId : undefined;
                 const plannedBrew = brewId ? plans.flatMap((week) => week.brews).find((brew) => brew.id === brewId) : undefined;
                 const physicalTankId = plannedBrew?.tankId ?? tank.id;
                 // This modal saves a weekly packaging decision. A day is assigned
                 // later in the daily workboard; do not auto-schedule new decisions.
                 // Preserve a date only when editing a decision that was already
                 // explicitly assigned to a day.
-                const packagingDate = originalRun?.date;
+                const packagingDate = sameCycle ? originalRun?.date : undefined;
                 edited.push({
                     id: row.originalId ?? row.key.replace(/^rec:/, ""),
                     productId: p.id.startsWith("noninventory:") ? "" : p.id,
@@ -645,7 +646,7 @@ export default function PlanningWeeklyRecommendationsEnhanced(props: Props) {
                     ...(packagingDate ? { date: packagingDate } : {}),
                     tankId: physicalTankId,
                     tankNumber: String(tank.number),
-                    batchNumber: originalRun?.batchNumber ?? plannedBrew?.batchNumber ?? tank.batch,
+                    batchNumber: (sameCycle ? originalRun?.batchNumber : undefined) ?? plannedBrew?.batchNumber ?? tank.batch,
                     ...(brewId ? { brewId } : {}),
                     ...(() => {
                         const source = row.source === "recommendation"
@@ -766,12 +767,12 @@ export default function PlanningWeeklyRecommendationsEnhanced(props: Props) {
                             const missingSelection = !!row.tankId && !styleTanks.some((tank) => tank.id === row.tankId);
                             return <div className="bp-pack-modal-row" key={row.key}>
                                 <label>סוג אריזה
-                                    <select value={row.productId} disabled={historical} onChange={(event) => updateRow(row.key, { productId: event.target.value })}>
+                                    <select value={row.productId} disabled={row.completed > 0} onChange={(event) => updateRow(row.key, { productId: event.target.value })}>
                                         {styleProducts(packStyle!).map((item) => <option key={item.id} value={item.id}>{item.type === "crates" ? "ארגזים" : "חביות"}</option>)}
                                     </select>
                                 </label>
                                 <label>מיכל
-                                    <select value={row.tankId} disabled={historical} onChange={(event) => updateRow(row.key, { tankId: event.target.value })}>
+                                    <select value={row.tankId} disabled={row.completed > 0} onChange={(event) => updateRow(row.key, { tankId: event.target.value })}>
                                         <option value="">בחר מיכל</option>
                                         {missingSelection && <option value={row.tankId}>מיכל {original?.tankNumber ?? row.tankId} · אצווה {original?.batchNumber ?? "לא ידועה"}{historical ? " · בוצע" : " · אינו זמין כרגע"}</option>}
                                         {styleTanks.map((tank) => <option key={tank.id} value={tank.id}>{tankLabel(tank, packStyle!)}</option>)}
