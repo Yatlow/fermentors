@@ -1,4 +1,4 @@
-import { type Plan, type Product, type Tank } from "./planningEngine";
+import { weekStart, type Plan, type Product, type Tank } from "./planningEngine";
 
 export type PlannedDrainConfirmation = {
   tankNumber: string;
@@ -58,8 +58,14 @@ export function reconcileEditedPackagingEmptying(
   const confirmations: PlannedDrainConfirmation[] = [];
 
   for (const [cycle, indices] of groups) {
-    const sorted = [...indices].sort((a, b) =>
-      (next[a].date ?? "9999-99-99").localeCompare(next[b].date ?? "9999-99-99") || a - b);
+    // A pending keg balance precedes bottles when neither has a firm day.
+    // A fully executed row must not become the final *planned* drain merely
+    // because its old date or row order sorts last.
+    const pending = indices.filter((index) => pendingLiters(next[index]) > 0);
+    const sorted = [...(pending.length ? pending : indices)].sort((a, b) =>
+      (next[a].date ?? "9999-99-99").localeCompare(next[b].date ?? "9999-99-99") ||
+      Number(productFor(next[a])?.type === "crates") - Number(productFor(next[b])?.type === "crates") ||
+      a - b);
     const finalIndex = sorted.at(-1)!;
     const final = next[finalIndex];
     const base = availableFor(final);
@@ -138,4 +144,21 @@ export function splitWeeklyCrateRuns(
     }
     return result;
   });
+}
+
+
+/** Only outstanding decisions dated before today in the current week may be
+ * returned to the weekly queue. The caller must obtain planner confirmation;
+ * actual quantities/dates are preserved separately by mergeCompletedPackagingBack.
+ * Never guess a new execution date or modify completed or future rows. */
+export function overduePendingPackaging(
+  runs: Plan[],
+  completedById: ReadonlyMap<string, number>,
+  today: string,
+  selectedWeek: string,
+): Plan[] {
+  if (weekStart(today) !== selectedWeek) return [];
+  return runs.filter((run) => !!run.date && run.date < today &&
+    weekStart(run.date) === selectedWeek &&
+    run.quantity > (run.id ? completedById.get(run.id) ?? 0 : 0));
 }
