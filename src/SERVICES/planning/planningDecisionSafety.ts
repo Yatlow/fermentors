@@ -1,6 +1,6 @@
 import { type Actual, type Settings, type Tank, type WeekPlan } from "./planningEngine";
 import { futureTanks } from "./dailyPlanner";
-import { planningWeekIssues } from "./planningValidation";
+import { planningWeekFindings } from "./planningValidation";
 import { forecastUndatedTankReleasePackaging, validateBrewReleaseIssues, validateProductionIssues, type TankSource, type PlanningValidationIssue } from "./productionCycle";
 
 /**
@@ -24,16 +24,6 @@ export type PlanningDecisionInput = {
 };
 
 export type PlanningDecisionAssessment = { blocking: string[]; warnings: string[] };
-
-// Operational rules are estimates/preferences, not physical data integrity.
-// Keep this allowlist narrow: an unrecognized error is always blocking.
-export function isOperationalWeekWarning(message: string): boolean {
-  return /חורגים מקיבולת|יותר מפריט אריזה אחד מסוג|חריגה ממכסת ימי האריזה השבועית|אין אריזה רגילה בשישי או שבת|בישול רגיל משובץ בימים שני–רביעי בלבד/.test(message);
-}
-
-export function isOperationalProductionWarning(issue: PlanningValidationIssue): boolean {
-  return !!issue.volumeAdjustment || /לפני מועד ההבשלה|פיצול לימים שונים מותר רק|ניתן לפצל לכל היותר לשני ימי אריזה|לא ניתן לסמן סיום — נשארת כמות/.test(issue.message);
-}
 
 export function assessPlanningDecisionChange(args: PlanningDecisionInput, flexible = true): PlanningDecisionAssessment {
   const blocking: string[] = [];
@@ -67,10 +57,10 @@ export function assessPlanningDecisionChange(args: PlanningDecisionInput, flexib
     brews: previous.brews.filter((brew) => brew.date >= today),
   } : { ...edited, deliveries: [], packaging: [], brews: [],
     allowExceptions: false, maxRuns: settings.preferredRuns };
-  const existingErrors = new Set(planningWeekIssues(beforeWeek, settings, before, today, flexible ? { operationalFrom: today } : undefined));
-  for (const error of planningWeekIssues(activeEdited, settings, after, today, flexible ? { operationalFrom: today } : undefined)) {
-    if (!existingErrors.has(error))
-      (flexible && isOperationalWeekWarning(error) ? warnings : blocking).push(error);
+  const existingErrors = new Set(planningWeekFindings(beforeWeek, settings, before, today, flexible ? { operationalFrom: today } : undefined).map((issue) => issue.message));
+  for (const issue of planningWeekFindings(activeEdited, settings, after, today, flexible ? { operationalFrom: today } : undefined)) {
+    if (!existingErrors.has(issue.message))
+      (flexible && issue.operational ? warnings : blocking).push(issue.message);
   }
 
   // Pure shipment changes should not repeatedly validate a historically
@@ -99,7 +89,7 @@ export function assessPlanningDecisionChange(args: PlanningDecisionInput, flexib
       after, settings, futureTanks(tanks, after, settings), actuals, today, options,
     );
     const add = (issue: PlanningValidationIssue) =>
-      (flexible && isOperationalProductionWarning(issue) ? warnings : blocking).push(issue.message);
+      (flexible && issue.operational ? warnings : blocking).push(issue.message);
     newViolations(earlierProduction, afterProduction).forEach(add);
     // Weekly quantities are editable estimates even before choosing a day.
     // Project undated decisions only for the volume advisory; the inferred
@@ -138,8 +128,7 @@ export function assessPlanningDecisionChange(args: PlanningDecisionInput, flexib
   for (const issue of newViolations(oldRelease, afterRelease)) {
     // Estimated work volume is advisory. Actual overlap and missing release
     // evidence remain blocking, even when other operational warnings are approved.
-    const estimatedVolume = /נפח העבודה המחושב לבישול/.test(issue.message);
-    (flexible && estimatedVolume ? warnings : blocking).push(issue.message);
+    (flexible && issue.operational ? warnings : blocking).push(issue.message);
   }
   return finish();
 }
