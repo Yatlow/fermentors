@@ -398,7 +398,7 @@ export default function PlanningBoard({
         }),
       }));
     };
-    let production = validateProduction(productionScope(datedOnly), settings, validationTanks, actuals, today);
+    let production = validateProduction(productionScope(datedOnly), settings, validationTanks, actuals, today, { sources: brews });
     if (production?.includes("לפני מועד ההבשלה")) {
       if (confirmBrews && !packagingWasEdited) {
         production = validateProduction(
@@ -407,7 +407,7 @@ export default function PlanningBoard({
           validationTanks,
           actuals,
           today,
-          { allowEarlyPackaging: true },
+          { allowEarlyPackaging: true, sources: brews },
         );
       } else {
         setBusy(false);
@@ -428,12 +428,12 @@ export default function PlanningBoard({
         all = [...plans.filter((w) => w.id !== effectiveNext.id), effectiveNext];
         datedOnly = all.map((w) => ({ ...w, packaging: w.packaging.filter((run) => !!run.date) }));
         validationTanks = futureTanks(tanks, all, settings);
-        production = validateProduction(productionScope(datedOnly), settings, validationTanks, actuals, today);
+        production = validateProduction(productionScope(datedOnly), settings, validationTanks, actuals, today, { sources: brews });
       }
     }
     if (production && correctionRowId && packagingWasEdited) {
       const issue = validateProductionIssues(
-        productionScope(datedOnly), settings, validationTanks, actuals, today,
+        productionScope(datedOnly), settings, validationTanks, actuals, today, { sources: brews },
       ).find((item) =>
         item.message === production &&
         item.key === `pack:${effectiveNext.id}:${correctionRowId}` &&
