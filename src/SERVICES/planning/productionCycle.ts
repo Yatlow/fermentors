@@ -9,7 +9,7 @@ import {
   type Tank,
   type WeekPlan,
 } from "./planningEngine";
-import { actualDate, openRuns, physicalTankMatchesBrew } from "./dailyPlanner";
+import { actualDate, conditionalCurrentWeekPackagingDate, forecastableProductionPlans, openRuns, physicalTankMatchesBrew } from "./dailyPlanner";
 import type { Actual } from "./planningEngine";
 import { brewById, resolvePackagingBrewId, type PackagingPlan } from "./planIdentity";
 import { projectTankSchedules } from "./tankScheduleProjection";
@@ -116,7 +116,9 @@ export function forecastUndatedTankReleasePackaging(
   plans: WeekPlan[],
   tanks: Tank[],
   settings: Settings,
+  today?: string,
 ): WeekPlan[] {
+  const eligiblePlans = today ? forecastableProductionPlans(tanks, plans, today) : plans;
   const cycleIdentity = (run: PackagingPlan) => {
     const batch = normalizedBatch(run.batchNumber);
     return run.brewId ? `brew:${run.brewId}` :
@@ -145,7 +147,11 @@ export function forecastUndatedTankReleasePackaging(
   return plans.map((week) => ({
     ...week,
     packaging: (week.packaging ?? []).map((run) => {
-      if (run.date || !run.tankId) return run;
+      if (run.date) {
+        const conditional = today ? conditionalCurrentWeekPackagingDate(run, week.id, tanks, eligiblePlans, settings.products, today) : undefined;
+        return conditional ? { ...run, date: conditional } : run;
+      }
+      if (!run.tankId) return run;
       const identity = cycleIdentity(run);
       const sameCycleDays = week.packaging
         .filter((other) => other.date && cycleIdentity(other) === identity)
@@ -210,9 +216,15 @@ export function tankReleases(
   actuals: Actual[],
   today: string,
 ): Release[] {
-  const releasePlans = forecastUndatedTankReleasePackaging(plans, tanks, settings);
+  const releasePlans = forecastUndatedTankReleasePackaging(plans, tanks, settings, today);
   const schedules = projectTankSchedules(releasePlans, settings, today, tanks);
-  const legacyInventoryRuns = openRuns(releasePlans, settings.products, actuals)
+  // Actual allocation must follow the original saved decisions. Re-date only
+  // the pending balance in the prospective release view, never historical work.
+  const projectedDates = new Map(releasePlans.flatMap((week) => week.packaging.map((run, index) =>
+    [`${week.id}:${run.id ?? `${week.id}:${run.productId}:${index}`}`, run.date] as const)));
+  const projectedOpenRuns = openRuns(plans, settings.products, actuals).map((run) =>
+    ({ ...run, date: projectedDates.get(`${run.week}:${run.key}`) ?? run.date }));
+  const legacyInventoryRuns = projectedOpenRuns
     .filter((r) => r.date && r.date >= today && r.remaining > 0)
     .filter((r) => !resolvePackagingBrewId(r as PackagingPlan, releasePlans));
   const legacySpecialRuns = releasePlans.flatMap((week) => (week.packaging ?? [])
@@ -223,14 +235,14 @@ export function tankReleases(
   // Future dated decisions can refer directly to the canonical brew that is
   // *already* in the physical tank. They are absent from legacyRuns, but still
   // must count towards emptying that physical cycle.
-  const canonicalInventoryRuns = openRuns(releasePlans, settings.products, actuals)
+  const canonicalInventoryRuns = projectedOpenRuns
     .filter((r) => r.date && r.date >= today && r.remaining > 0)
     .filter((r) => !!resolvePackagingBrewId(r as PackagingPlan, releasePlans));
   // A reported, completed final packaging row is excluded from openRuns'
   // remaining balance. It can nevertheless prove the physical cycle emptied.
   // Require both the explicit empty marker and actual packaging for the same
   // tank, batch, type and day; a plan alone never proves past execution.
-  const allCompletedBalances = new Map(openRuns(releasePlans, settings.products, actuals)
+  const allCompletedBalances = new Map(openRuns(plans, settings.products, actuals)
     .map((run) => [`${run.week}:${run.key}`, run.remaining]));
   const completedEmptyRuns = releasePlans.flatMap((week) => (week.packaging ?? [])
     .flatMap((run, index) => {
@@ -915,7 +927,7 @@ export function validateBrewReleaseIssues(
   // physical batch for a subsequent Monday brew, without persisting a guessed
   // packaging date. Previously the release check used the undated raw plan
   // and saw that old batch as occupying the tank forever.
-  const releasePlans = forecastUndatedTankReleasePackaging(plans, tanks, settings);
+  const releasePlans = forecastUndatedTankReleasePackaging(plans, tanks, settings, today);
   const schedules = projectTankSchedules(releasePlans, settings, today, tanks);
 
   for (const b of plans.filter((w) => !editedWeekId || w.id === editedWeekId).flatMap((w) => w.brews).filter((b) => b.date >= today)) {
