@@ -1,7 +1,7 @@
 import { type Actual, type Settings, type Tank, type WeekPlan } from "./planningEngine";
 import { futureTanks } from "./dailyPlanner";
 import { planningWeekIssues } from "./planningValidation";
-import { validateBrewReleaseIssues, validateProductionIssues, type TankSource, type PlanningValidationIssue } from "./productionCycle";
+import { forecastUndatedTankReleasePackaging, validateBrewReleaseIssues, validateProductionIssues, type TankSource, type PlanningValidationIssue } from "./productionCycle";
 
 /**
  * The weekly planner, Gantt editor and daily board must not have different
@@ -101,6 +101,17 @@ export function assessPlanningDecisionChange(args: PlanningDecisionInput, flexib
     const add = (issue: PlanningValidationIssue) =>
       (flexible && isOperationalProductionWarning(issue) ? warnings : blocking).push(issue.message);
     newViolations(earlierProduction, afterProduction).forEach(add);
+    // Weekly quantities are editable estimates even before choosing a day.
+    // Project undated decisions only for the volume advisory; the inferred
+    // dates are never persisted or used as proof of physical production.
+    if (flexible && changed("packaging") &&
+        (edited.packaging.some((run) => !run.date) || previous?.packaging.some((run) => !run.date))) {
+      const estimateIssues = (plans: WeekPlan[]) => validateProductionIssues(
+        forecastUndatedTankReleasePackaging(plans, tanks, settings), settings,
+        futureTanks(tanks, plans, settings), actuals, today, options,
+      ).filter((issue) => !!issue.volumeAdjustment);
+      newViolations(estimateIssues(before), estimateIssues(after)).forEach(add);
+    }
     const oldRuns = new Map((previous?.packaging ?? []).map((run) => [run.id, run]));
     for (const run of edited.packaging) {
       const old = oldRuns.get(run.id);
