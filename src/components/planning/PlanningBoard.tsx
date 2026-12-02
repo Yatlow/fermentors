@@ -127,7 +127,7 @@ export default function PlanningBoard({
   const closed = weekIsClosed(week, today);
   const readOnly = disabled || closed;
   const current = plans.find((w) => w.id === week) ?? { ...emptyWeek(week), maxRuns: settings.preferredRuns };
-  const releasePlans = useMemo(() => forecastUndatedTankReleasePackaging(plans, tanks, settings, today), [plans, tanks, settings, today]);
+  const releasePlans = useMemo(() => forecastUndatedTankReleasePackaging(plans, tanks, settings, today, actuals), [plans, tanks, settings, today, actuals]);
   // Do not reserve a physical tank forever merely because another week uses its
   // tankId. The canonical cycle validator below decides whether the previous
   // brew has actually emptied before a later brew. Keeping all releases visible
