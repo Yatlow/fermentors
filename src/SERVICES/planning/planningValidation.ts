@@ -15,6 +15,7 @@ export function planningWeekIssues(
   settings: Settings,
   all: WeekPlan[],
   today: string,
+  options?: { operationalFrom?: string },
 ): string[] {
   const errors: string[] = [];
   if (!Number.isInteger(w.maxRuns) || w.maxRuns < 0 || w.maxRuns > 5)
@@ -39,6 +40,8 @@ export function planningWeekIssues(
       continue;
     }
     if (!r.date) continue;
+    // Past execution is history, not a new shift-capacity commitment.
+    if (options?.operationalFrom && r.date < options.operationalFrom) continue;
     packagingDays.add(r.date);
     if (!w.allowExceptions && weekday(r.date) > 4)
       errors.push(`${r.date}: אין אריזה רגילה בשישי או שבת`);
