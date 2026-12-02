@@ -168,6 +168,28 @@ export function tankCycleCanSupplyOn(
   );
 }
 
+/** A current-week overdue decision can be forecast on a remaining working day
+ * only for a positively identified live batch. This is not an actual date.
+ * Shared by coverage, packaging reservations and prospective tank release. */
+export function conditionalCurrentWeekPackagingDate(
+  run: Plan, week: string, tanks: Tank[], plans: WeekPlan[], products: Product[], today: string,
+): string | undefined {
+  const batchKey = (value: unknown) => String(value ?? "").replace("#", "").trim();
+  if (!run.date || run.date >= today || week !== weekStart(today) ||
+      !batchKey(run.batchNumber)) return undefined;
+  const product = products.find((item) => item.id === run.productId);
+  const style = run.nonInventoryStyle ?? product?.style;
+  if (!style) return undefined;
+  const live = tanks.find((tank) =>
+    !tank.id.startsWith("planned:") &&
+    (tank.id === run.tankId || String(tank.number) === String(run.tankNumber ?? run.tankId)) &&
+    batchKey(tank.batch) === batchKey(run.batchNumber) && sameStyle(tank.style, style));
+  if (!live) return undefined;
+  const date = [today, addDays(week, 4), live.ready].sort().at(-1)!;
+  if (date > addDays(week, 4) || !tankCycleCanSupplyOn(live, plans, date)) return undefined;
+  return date;
+}
+
 export function futureTanks(
   tanks: Tank[],
   plans: WeekPlan[],
@@ -288,20 +310,9 @@ export function dailyForecast(
   // The firm daily/stock/dispatch forecasts keep the original date and never
   // count overdue work as available stock. Allocate actuals BEFORE moving dates.
   const batchKey = (value: unknown) => String(value ?? "").replace("#", "").trim();
-  const forecastOpen = open.map((run) => {
-    if (!options?.conditionalCurrentWeekPackaging || !run.date ||
-        run.date >= today || run.week !== weekStart(today) || !run.remaining ||
-        !batchKey(run.batchNumber)) return run;
-    const product = products.find((item) => item.id === run.productId);
-    const live = tanks.find((tank) =>
-      (tank.id === run.tankId || String(tank.number) === String(run.tankNumber ?? run.tankId)) &&
-      batchKey(tank.batch) === batchKey(run.batchNumber) &&
-      !!product && sameStyle(tank.style, product.style));
-    if (!live) return run;
-    const date = [today, addDays(run.week, 4), live.ready].sort().at(-1)!;
-    if (date > addDays(run.week, 6) || !tankCycleCanSupplyOn(live, eligiblePlans, date)) return run;
-    return { ...run, date };
-  });
+  const forecastOpen = open.map((run) => options?.conditionalCurrentWeekPackaging
+    ? { ...run, date: conditionalCurrentWeekPackagingDate(run, run.week, tanks, eligiblePlans, products, today) ?? run.date }
+    : run);
   const dated = forecastOpen
     .filter(
       (r) =>
