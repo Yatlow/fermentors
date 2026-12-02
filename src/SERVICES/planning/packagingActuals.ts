@@ -18,10 +18,12 @@ function openRunKey(week: WeekPlan, run: Plan, index: number) {
 }
 
 function sourceForRun(run: Plan, sources: PackagingSource[]) {
-  return sources.find((source) =>
-    (!!run.tankId && source.id === run.tankId) ||
-    (!!run.tankNumber && String(source.tankNumber) === String(run.tankNumber)),
-  );
+  const byId = sources.find((source) => !!run.tankId && source.id === run.tankId);
+  if (byId) return byId;
+  const number = String(run.tankNumber ?? run.tankId ?? "").trim();
+  if (!number || !/^\d+$/.test(number)) return undefined;
+  const candidates = sources.filter((source) => String(source.tankNumber ?? "").trim() === number);
+  return candidates.length === 1 ? candidates[0] : undefined;
 }
 
 function sourceShowsTankClosed(run: Plan, source: PackagingSource | undefined) {
@@ -54,6 +56,7 @@ function reportsForPhysicalRun(
   products: Product[],
   actuals: Actual[],
   sources: PackagingSource[],
+  allowExactCrossWeek = false,
 ): Array<{ actual: Actual; date: string }> {
   const source = sourceForRun(run, sources);
   const tankNumber = run.tankNumber ?? source?.tankNumber;
@@ -64,7 +67,8 @@ function reportsForPhysicalRun(
   if (tankNumber == null || batchNumber == null || !style || !packagingType) return [];
   return actuals.flatMap((actual) => {
     const date = actualDate(actual);
-    return date && weekStart(date) === week.id &&
+    return date && (weekStart(date) === week.id ||
+      (allowExactCrossWeek && !!run.batchNumber && date <= (run.date ?? week.id))) &&
       String(actual.tankNumber ?? "").trim() === String(tankNumber).trim() &&
       String(actual.batchNumber ?? "").replace("#", "").trim() === String(batchNumber).replace("#", "").trim() &&
       (product ? matchesActual(product, actual) : sameStyle(style, actual.beerStyle ?? "") &&
@@ -134,7 +138,7 @@ export function pendingPackagingDecisions(
     const qty = completed.get(openRunKey(week, run, index))?.remaining ?? run.quantity;
     if (qty <= 0) return [];
     if (sourceShowsTankClosed(run, sourceForRun(run, sources)) &&
-      reportsForPhysicalRun(week, run, products, actuals, sources).length > 0) return [];
+      reportsForPhysicalRun(week, run, products, actuals, sources, true).length > 0) return [];
     return [{ ...run, quantity: qty }];
   });
 }
@@ -193,7 +197,7 @@ export function plansAfterActualPackagingCompletion(
         // row because the report was already consumed by the executed row.
         // A matching physical report still proves this closed batch/type;
         // cancel only the unproduced estimate, never fabricate actual units.
-        if (actualQuantity <= 0 && !reportsForPhysicalRun(week, run, products, actuals, sources).length) return run;
+        if (actualQuantity <= 0 && !reportsForPhysicalRun(week, run, products, actuals, sources, true).length) return run;
         return {
           ...run,
           quantity: actualQuantity,
@@ -279,7 +283,7 @@ export function mergeCompletedPackagingBack(
       ...preserved,
       ...pending.filter((run) => run.quantity > 0 && !(
         sourceShowsTankClosed(run, sourceForRun(run, sources)) &&
-        reportsForPhysicalRun(original, run, products, actuals, sources).length > 0
+        reportsForPhysicalRun(original, run, products, actuals, sources, true).length > 0
       )),
     ],
   };
