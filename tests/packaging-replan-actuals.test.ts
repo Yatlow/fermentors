@@ -580,3 +580,27 @@ test("Gantt: an executed special report cannot complete two matching planned row
   assert.deepEqual(pending.map((item) => item.id), ["winter-b"]);
   assert.equal(pending.reduce((sum, item) => sum + item.quantity, 0), 20);
 });
+
+
+test("Dec 2: closed tank 9 with actual crates below plan cannot block next week's unrelated packaging", () => {
+  const past = { ...week(), id: "2026-11-29", packaging: [
+    { id: "tank9-final", productId: "pils-crates", quantity: 245, tankId: "tank9", tankNumber: "9", batchNumber: "1617", brewId: "old9", date: "2026-12-03", emptyTank: true },
+  ] };
+  const brew = { ...week(), id: "2026-11-08", brews: [
+    { id: "old9", tankId: "tank9", style: "Pils", date: "2026-11-09", liters: 3000, batchNumber: "1617" },
+  ] };
+  const next = { ...week(), id: "2026-12-06", packaging: [
+    { id: "tank15-next", productId: "pils-crates", quantity: 252, tankId: "tank15", tankNumber: "15", batchNumber: "1620", date: "2026-12-07", emptyTank: true },
+  ] };
+  const actuals = [{ id: "a9", date: "2026-12-01", tankNumber: "9", batchNumber: "1617", beerStyle: "Pils", packagingType: "bottles", quantity: 228 }] as Actual[];
+  const live = { id: "tank15", number: "15", style: "Pils", batch: "1620", brewed: "2026-11-01", ready: "2026-11-22", liters: 2000, cold: true };
+  const settings = { products, targetWeeks: 2, preferredRuns: 5, lossPercent: 10, revision: 0 };
+  const source = { id: "tank9", tankNumber: "9", batchNumber: "1617", beerStyle: "Pils", action: 3, tankStatus: true };
+  const plans = [brew, past, next];
+  assert.match(validateProduction(plans, settings, [live], actuals, "2026-12-02") ?? "", /לא ניתן לסמן סיום/);
+  assert.equal(validateProduction(plans, settings, [live], actuals, "2026-12-02", { sources: [source] }), null);
+  assert.match(validateProduction(plans, settings, [live], [], "2026-12-02", { sources: [source] }) ?? "", /לא ניתן לסמן סיום/);
+  assert.match(validateProduction(plans, settings, [live], actuals, "2026-12-02", { sources: [{ ...source, action: 1, tankStatus: false }] }) ?? "", /לא ניתן לסמן סיום/);
+  assert.match(validateProduction(plans, settings, [live], [{ ...actuals[0], batchNumber: "9999" }], "2026-12-02", { sources: [source] }) ?? "", /לא ניתן לסמן סיום/);
+  assert.equal(past.packaging[0].quantity, 245, "validation never rewrites the original plan");
+});
