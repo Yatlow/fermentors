@@ -157,10 +157,11 @@ export default function PlanningWeeklyRecommendations({
     const holidaysThisWeek = holidays.filter((h) => h.date >= week && h.date <= model.weekEnd);
     const shipmentRec = new Map(model.shipmentRecommendation.map((r) => [r.productId, r]));
 
-    const currentOpenPackaging = useMemo(
-        () => openRuns(plans, settings.products, actuals).filter((r) => r.week === week && r.remaining > 0),
+    const currentPackagingBalances = useMemo(
+        () => openRuns(plans, settings.products, actuals).filter((r) => r.week === week),
         [plans, settings.products, actuals, week],
     );
+    const currentOpenPackaging = currentPackagingBalances.filter((r) => r.remaining > 0);
     const visiblePackagingRecommendations = model.packagingRecommendation.filter((rec) =>
         !currentOpenPackaging.some((saved) => saved.tankId === rec.tankId && saved.productId === rec.productId),
     );
@@ -201,8 +202,8 @@ export default function PlanningWeeklyRecommendations({
 
     function openRunForSavedPlan(run: Plan) {
         return run.id
-            ? currentOpenPackaging.find((r) => r.id === run.id)
-            : currentOpenPackaging.find((r) => r.productId === run.productId && r.tankId === run.tankId);
+            ? currentPackagingBalances.find((r) => r.id === run.id)
+            : currentPackagingBalances.find((r) => r.productId === run.productId && r.tankId === run.tankId);
     }
 
     function completedQty(run: Plan) {
@@ -348,7 +349,8 @@ export default function PlanningWeeklyRecommendations({
     }
 
     function decisionTankLabel(p: Product) {
-        const values = unique(current.packaging.filter((r) => matchesPackagingProduct(r, p)).map((r) =>
+        const values = unique(current.packaging.filter((r) => r.quantity > 0 && matchesPackagingProduct(r, p) &&
+            (p.id.startsWith("noninventory-style:") || currentOpenPackaging.some((open) => open.id === r.id && open.productId === r.productId))).map((r) =>
             tanks.find((t) => t.id === r.tankId)?.number ?? r.tankNumber,
         ));
         return values.length ? `מיכל ${values.join(", ")}` : "";
@@ -1204,6 +1206,8 @@ export default function PlanningWeeklyRecommendations({
                         // quantity. Report that operational discrepancy instead
                         // of making the two coverage columns silently disagree.
                         const allocated = forecastPackagingUnits(before, after);
+                        const needsReschedule = currentOpenPackaging.some((run) => run.productId === p.id &&
+                            (!run.date || run.date < today));
                         const allocationGap = editing !== "packaging" && remaining > 0 &&
                             allocated !== null && allocated + 0.05 < remaining;
                         const recTank = recommendationTankLabel(p.id);
@@ -1224,6 +1228,7 @@ export default function PlanningWeeklyRecommendations({
                                 {remaining > 0 ? <>{fmt(remaining)} {p.type === "crates" ? "ארגזים" : "חביות"}</> : "—"}
                                 {decisionTank && <small>{decisionTank}</small>}
                                 {remaining > 0 && <small>יגדיל כיסוי ל־{coverLabel(shownAfter)} לפי הכמות המתוכננת</small>}
+                                {needsReschedule && <small>תחזית מותנית בשיבוץ יתרת האריזה ביום פנוי; אין כאן דיווח ביצוע.</small>}
                                 {allocationGap && <small className="bp-risk-text" role="status">⚠️ תחזית הביצוע מקצה רק {Math.floor(allocated! + 0.01)} מתוך {fmt(remaining)} {p.type === "crates" ? "ארגזים" : "חביות"} (כיסוי צפוי {coverLabel(after?.totalCover)}). יש לבדוק נפח זמין ושיוך למחזור/אצווה.</small>}
                                 {completed > 0 && <small>{fmt(completed)} כבר נארזו בפועל</small>}
                             </span>

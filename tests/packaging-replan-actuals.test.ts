@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { tankReleases, validateProduction, validateProductionIssues, proposePendingPackagingVolumeCorrection, validateBrewReleases } from "../src/SERVICES/planning/productionCycle";
-import { openRuns, futureTanks } from "../src/SERVICES/planning/dailyPlanner";
+import { openRuns, futureTanks, dailyForecast } from "../src/SERVICES/planning/dailyPlanner";
 import { resolvePackagingBrewId, withStablePackagingIdentity } from "../src/SERVICES/planning/planIdentity";
 import { plansAfterActualPackagingCompletion, mergeCompletedPackagingBack, pendingPackagingDecisions } from "../src/SERVICES/planning/packagingActuals";
 import type { Settings, WeekPlan, Actual } from "../src/SERVICES/planning/planningEngine";
@@ -603,4 +603,33 @@ test("Dec 2: closed tank 9 with actual crates below plan cannot block next week'
   assert.match(validateProduction(plans, settings, [live], actuals, "2026-12-02", { sources: [{ ...source, action: 1, tankStatus: false }] }) ?? "", /לא ניתן לסמן סיום/);
   assert.match(validateProduction(plans, settings, [live], [{ ...actuals[0], batchNumber: "9999" }], "2026-12-02", { sources: [source] }) ?? "", /לא ניתן לסמן סיום/);
   assert.equal(past.packaging[0].quantity, 245, "validation never rewrites the original plan");
+});
+
+
+test("Dec 2: weekly forecast recovers active tank 11 overdue crates and excludes closed tank 9 split remainder", () => {
+  const today = "2026-12-02";
+  const current = { ...week(), id: "2026-11-29", packaging: [
+    { id: "9-executed", productId: "pils-crates", quantity: 228, tankId: "tank9", tankNumber: "9", batchNumber: "1617", date: "2026-12-01" },
+    { id: "9-executed:remaining", productId: "pils-crates", quantity: 31, tankId: "tank9", tankNumber: "9", batchNumber: "1617", date: "2026-12-01" },
+    { id: "11-crates", productId: "pils-crates", quantity: 245, tankId: "tank11", tankNumber: "11", batchNumber: "1618", date: "2026-12-01" },
+  ] };
+  const live = { id: "tank11", number: "11", style: "Pils", batch: "1618", brewed: "2026-11-10", ready: "2026-12-01", liters: 1943, cold: true };
+  const sources = [
+    { id: "tank9", tankNumber: "9", batchNumber: "#1617", action: 3, tankStatus: true },
+    { id: "tank11", tankNumber: "11", batchNumber: "1618", action: 1 },
+  ];
+  const actuals = [{ id: "a9", date: "2026-12-01", tankNumber: "9", batchNumber: "1617", beerStyle: "Pils", packagingType: "bottles", quantity: 228 }] as Actual[];
+  const settings = { products: products.map((p) => ({ ...p, monthly: 500, tempo: 500, tempoDate: today })), targetWeeks: 2, preferredRuns: 5, lossPercent: 10, revision: 0 };
+  const execution = plansAfterActualPackagingCompletion([current], settings.products, actuals, sources);
+  assert.deepEqual(execution[0].packaging.map((run) => run.quantity), [228, 0, 245]);
+  assert.equal(current.packaging[1].quantity, 31);
+  assert.equal(openRuns(execution, settings.products, actuals).reduce((sum, run) => sum + run.remaining, 0), 245);
+  const packed = (result: ReturnType<typeof dailyForecast>) => result.points.filter((p) => p.date <= "2026-12-05" && p.productId === "pils-crates").reduce((sum, p) => sum + p.packed, 0);
+  assert.equal(packed(dailyForecast(settings, [], [live], execution, actuals, today)), 0, "firm daily forecast never credits overdue work");
+  const forecast = dailyForecast(settings, [], [live], execution, actuals, today, [], false, [], { conditionalCurrentWeekPackaging: true });
+  assert.ok(Math.abs(packed(forecast) - 245) < 0.001);
+  const wrong = [{ ...current, packaging: [{ ...current.packaging[2], batchNumber: "9999", date: "2026-12-03" }] }];
+  assert.equal(packed(dailyForecast(settings, [], [live], wrong, actuals, today, [], false, [], { conditionalCurrentWeekPackaging: true })), 0);
+  const model = buildWeeklyPlanningModel({ settings, pallets: [], tanks: [live], plans: execution, actuals, sources, today, week: current.id, holidays: [], shipments: [] });
+  assert.ok(Math.abs(packed(model.forecasts.afterPackaging) - 245) < 0.001);
 });

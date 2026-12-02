@@ -272,6 +272,7 @@ export function dailyForecast(
   holidays: Holiday[] = [],
   recommend = false,
   actualShipments: ShipmentEvent[] = [],
+  options?: { conditionalCurrentWeekPackaging?: boolean },
 ): DailyResult {
   const warnings = new Set<string>(),
     products = settings.products,
@@ -282,7 +283,26 @@ export function dailyForecast(
   const pool = futureTanks(tanks, eligiblePlans, settings);
   const available = new Map(pool.map((t) => [t.id, t.liters]));
   const bookings = new Map<string, Allocation[]>();
-  const dated = open
+  // The weekly decision screen may show a conditional estimate for an
+  // overdue commitment on a still-active, exactly identified physical batch.
+  // The firm daily/stock/dispatch forecasts keep the original date and never
+  // count overdue work as available stock. Allocate actuals BEFORE moving dates.
+  const batchKey = (value: unknown) => String(value ?? "").replace("#", "").trim();
+  const forecastOpen = open.map((run) => {
+    if (!options?.conditionalCurrentWeekPackaging || !run.date ||
+        run.date >= today || run.week !== weekStart(today) || !run.remaining ||
+        !batchKey(run.batchNumber)) return run;
+    const product = products.find((item) => item.id === run.productId);
+    const live = tanks.find((tank) =>
+      (tank.id === run.tankId || String(tank.number) === String(run.tankNumber ?? run.tankId)) &&
+      batchKey(tank.batch) === batchKey(run.batchNumber) &&
+      !!product && sameStyle(tank.style, product.style));
+    if (!live) return run;
+    const date = [today, addDays(run.week, 4), live.ready].sort().at(-1)!;
+    if (date > addDays(run.week, 6) || !tankCycleCanSupplyOn(live, eligiblePlans, date)) return run;
+    return { ...run, date };
+  });
+  const dated = forecastOpen
     .filter(
       (r) =>
         r.remaining > 0 &&
@@ -317,9 +337,11 @@ export function dailyForecast(
       canonicalBrewId
         ? pool.filter((tank) => tank.id === (physicalCanonical?.id ?? `planned:${canonicalBrewId}`))
         : r.tankId
-          ? pool.filter((tank) => tank.id === r.tankId)
+          ? pool.filter((tank) => tank.id === r.tankId ||
+            (!tank.id.startsWith("planned:") && String(tank.number) === String(r.tankNumber ?? r.tankId)))
           : pool
-    ).filter((tank) => tankCycleCanSupplyOn(tank, eligiblePlans, r.date!))
+    ).filter((tank) => (!batchKey(r.batchNumber) || batchKey(tank.batch) === batchKey(r.batchNumber)) &&
+      tankCycleCanSupplyOn(tank, eligiblePlans, r.date!))
       .map((tank) => tank.ready > r.date! ? { ...tank, ready: r.date! } : tank);
     const allocations = allocate(
       committedPool,
