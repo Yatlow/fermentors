@@ -124,6 +124,8 @@ export default function PlanningBoard({
   const [selectedPackaging, setSelectedPackaging] = useState<string | null>(null);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
+  const closed = weekIsClosed(week, today);
+  const readOnly = disabled || closed;
   const current = plans.find((w) => w.id === week) ?? { ...emptyWeek(week), maxRuns: settings.preferredRuns };
   const releasePlans = useMemo(() => forecastUndatedTankReleasePackaging(plans, tanks, settings), [plans, tanks, settings]);
   // Do not reserve a physical tank forever merely because another week uses its
