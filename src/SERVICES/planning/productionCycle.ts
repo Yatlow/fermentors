@@ -494,15 +494,54 @@ export function validateProductionIssues(
   tanks: Tank[],
   actuals: Actual[],
   today: string,
-  options?: { allowEarlyPackaging?: boolean },
+  options?: { allowEarlyPackaging?: boolean; sources?: TankSource[] },
 ): PlanningValidationIssue[] {
   const issues: PlanningValidationIssue[] = [];
+  // Actual production plus an authoritative closed physical batch supersedes
+  // its unproduced estimate. Filter only AFTER openRuns has allocated actuals,
+  // so a report cannot be reused by another row. Never infer closure for a
+  // future cycle from the physical tank number alone.
+  const closedPhysicalRun = (run: PackagingPlan) => {
+    const batch = normalizedBatch(run.batchNumber);
+    if (!batch || (!run.tankId && !run.tankNumber)) return false;
+    const product = settings.products.find((item) => item.id === run.productId);
+    const style = run.nonInventoryStyle ?? product?.style;
+    const type = run.nonInventoryType ?? product?.type;
+    if (!style || !type) return false;
+    const source = options?.sources?.find((item) =>
+      item.id === run.tankId ||
+      (run.tankNumber != null && String(item.tankNumber) === String(run.tankNumber)));
+    if (!source || !normalizedBatch(source.batchNumber)) return false;
+    const sameBatch = normalizedBatch(source.batchNumber) === batch;
+    const closed = source.tankStatus === true ||
+      [3, 4, 5].includes(Number(source.action)) ||
+      ["stage-empty", "stage-clean", "stage-sanitized"].includes(source.stage?.className ?? "");
+    if (sameBatch && !closed) return false;
+    // If the tank has advanced, require evidence that this batch really existed
+    // before the replacement brew. A future planned batch cannot qualify.
+    const nextBrewDate = parseDate(source.brewDate);
+    if (!sameBatch && !nextBrewDate) return false;
+    const linkedId = resolvePackagingBrewId(run, plans);
+    const linked = linkedId ? brewById(plans, linkedId) : null;
+    if (linked && (linked.date > today ||
+        (normalizedBatch(linked.batchNumber) && normalizedBatch(linked.batchNumber) !== batch))) return false;
+    return actuals.some((actual) => {
+      const date = actualDate(actual);
+      return !!date && date <= today &&
+        (sameBatch || date < nextBrewDate!) &&
+        String(actual.tankNumber ?? "").trim() === String(source.tankNumber ?? run.tankNumber ?? "").trim() &&
+        normalizedBatch(actual.batchNumber) === batch &&
+        sameStyle(actual.beerStyle ?? "", style) &&
+        actual.packagingType === (type === "crates" ? "bottles" : "kegs") &&
+        num(actual.quantity) > 0;
+    });
+  };
   const inventoryRuns = openRuns(plans, settings.products, actuals)
-    .filter((r) => r.remaining > 0 && (!r.date || r.date >= today));
+    .filter((r) => r.remaining > 0 && (!r.date || r.date >= today) && !closedPhysicalRun(r));
   const specialRuns = plans.flatMap((week) => (week.packaging ?? [])
     .filter((run) => !!run.nonInventoryStyle && !!run.nonInventoryType && run.quantity > 0 && (!run.date || run.date >= today))
     .map((run, index) => ({ ...run, remaining: run.quantity, week: week.id, key: run.id ?? `${week.id}:special:${index}` })));
-  const runs = [...inventoryRuns, ...specialRuns]
+  const runs = [...inventoryRuns, ...specialRuns.filter((run) => !closedPhysicalRun(run))]
     .sort((a, b) => (a.date ?? "").localeCompare(b.date ?? ""));
   const projectedSchedules = projectTankSchedules(plans, settings, today, tanks);
   const tankRuns = new Map<string, { date: string; type: "crates" | "kegs" }[]>();
@@ -746,7 +785,7 @@ export function proposePendingPackagingVolumeCorrection(
 /** Legacy single-message interface retained for direct form validation. */
 export function validateProduction(
   plans: WeekPlan[], settings: Settings, tanks: Tank[], actuals: Actual[],
-  today: string, options?: { allowEarlyPackaging?: boolean },
+  today: string, options?: { allowEarlyPackaging?: boolean; sources?: TankSource[] },
 ): string | null {
   return validateProductionIssues(plans, settings, tanks, actuals, today, options)[0]?.message ?? null;
 }
