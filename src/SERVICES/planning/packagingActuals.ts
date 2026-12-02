@@ -30,7 +30,7 @@ function sourceShowsTankClosed(run: Plan, source: PackagingSource | undefined) {
   if (
     run.batchNumber &&
     source.batchNumber &&
-    String(run.batchNumber) !== String(source.batchNumber)
+    String(run.batchNumber).replace("#", "").trim() !== String(source.batchNumber).replace("#", "").trim()
   ) return true;
 
   if (source.tankStatus === true) return true;
@@ -188,11 +188,16 @@ export function plansAfterActualPackagingCompletion(
       packaging: week.packaging.map((run, index) => {
         const source = sourceForRun(run, sources);
         const actualQuantity = actualCompletedForRun(week, run, index, completed);
-        if (!sourceShowsTankClosed(run, source) || actualQuantity <= 0) return run;
+        if (!sourceShowsTankClosed(run, source)) return run;
+        // A split remainder can have zero actual units allocated to its own
+        // row because the report was already consumed by the executed row.
+        // A matching physical report still proves this closed batch/type;
+        // cancel only the unproduced estimate, never fabricate actual units.
+        if (actualQuantity <= 0 && !reportsForPhysicalRun(week, run, products, actuals, sources).length) return run;
         return {
           ...run,
           quantity: actualQuantity,
-          emptyTank: true,
+          emptyTank: actualQuantity > 0 ? true : run.emptyTank,
         };
       }),
     };
