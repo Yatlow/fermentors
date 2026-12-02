@@ -905,6 +905,7 @@ export function validateBrewReleaseIssues(
   actuals: Actual[],
   today: string,
   editedWeekId?: string,
+  options?: { collectOperationalWarnings?: boolean },
 ): PlanningValidationIssue[] {
   const issues: PlanningValidationIssue[] = [];
   const releases = tankReleases(sources, tanks, plans, settings, actuals, today);
@@ -929,7 +930,7 @@ export function validateBrewReleaseIssues(
     if (!workLiters)
       { report(`למיכל ${source?.tankNumber ?? tank?.number ?? b.tankId} חסר נפח עבודה ולא ניתן היה לחשב אומדן`); continue; }
     if (b.liters > workLiters)
-      { report(`מיכל ${source?.tankNumber ?? tank?.number ?? b.tankId}: תוכננו ${Math.round(b.liters)} ל׳, אבל נפח העבודה המחושב לבישול ${b.style} הוא ${Math.round(workLiters)} ל׳`); continue; }
+      { report(`מיכל ${source?.tankNumber ?? tank?.number ?? b.tankId}: תוכננו ${Math.round(b.liters)} ל׳, אבל נפח העבודה המחושב לבישול ${b.style} הוא ${Math.round(workLiters)} ל׳`); if (!options?.collectOperationalWarnings) continue; }
 
     const release = releases.find((r) => r.tankId === b.tankId);
     const cycles = reconcilePhysicalCycleEmptying(
