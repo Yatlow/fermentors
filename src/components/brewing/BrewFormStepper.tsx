@@ -3146,7 +3146,7 @@ export default function BrewFormStepper({
     let next: string | null = null;
     for (let i = index + 1; i < order.length; i++) {
       const time = String(latestFields[order[i].key] || "").trim();
-      if (time && !((key === "hop1.start" || key === "wp.end") && canAutoMoveBoilClock(latestFields, order[i].key))) { next = time; break; }
+      if (time && !((key === "hop1.start" || key === "wp.end" || key === "endBoilTime" || key === "wp.start") && canAutoMoveBoilClock(latestFields, order[i].key))) { next = time; break; }
     }
 
     const corrected = confidentPmClockCorrection(value, previous, next);
@@ -3186,7 +3186,7 @@ export default function BrewFormStepper({
       if (candidate) {
         // Editing the anchor is allowed to move its still-generated successors.
         // A recorded/manual successor remains a real validation boundary.
-        if ((key === "hop1.start" || key === "wp.end") && canAutoMoveBoilClock(fields, order[index].key)) continue;
+        if ((key === "hop1.start" || key === "wp.end" || key === "endBoilTime" || key === "wp.start") && canAutoMoveBoilClock(fields, order[index].key)) continue;
         next = { ...order[index], value: candidate };
         break;
       }
@@ -3669,9 +3669,7 @@ export default function BrewFormStepper({
     }
 
     if (
-      rejectTimelineTime("endBoilTime", value, {
-        ignoreNext: true,
-      })
+      rejectTimelineTime("endBoilTime", value)
     ) {
       return;
     }
@@ -4261,11 +4259,24 @@ export default function BrewFormStepper({
     }));
   }
 
+  function rememberBoilClockBeforeEdit(key: string) {
+    stageTimeBeforeEditRef.current[`${currentBlock}:${key}`] = localValue(key);
+  }
+
+  function changedBoilClockOnBlur(key: string, raw: string): boolean {
+    const editKey = `${currentBlock}:${key}`;
+    const before = stageTimeBeforeEditRef.current[editKey];
+    delete stageTimeBeforeEditRef.current[editKey];
+    return before === undefined || normalizeUserTime(raw) !== normalizeUserTime(before);
+  }
+
   async function commitTypedStageTime(
     stage: StageDef,
     field: "start" | "end",
     raw: string,
   ) {
+    if ((stage.key === "wp" || (stage.key === "outToFermentor" && field === "start")) &&
+        !changedBoilClockOnBlur(`${stage.key}.${field}`, raw)) return;
     const normalized = normalizeUserTime(correctTypedClock(`${stage.key}.${field}`, raw));
     if (normalized === null) {
       restoreCommittedField(`${stage.key}.${field}`);
@@ -5470,10 +5481,12 @@ export default function BrewFormStepper({
                         placeholder="HH:MM"
                         required
                         value={localValue(key)}
+                        onFocus={() => rememberBoilClockBeforeEdit(key)}
                         onChange={(e) => setLocal(key, e.target.value)}
-                        onBlur={(e) =>
-                          void commitBoilEvent(key, rowOffset, correctTypedClock(key, e.target.value))
-                        }
+                        onBlur={(e) => {
+                          if (changedBoilClockOnBlur(key, e.target.value))
+                            void commitBoilEvent(key, rowOffset, correctTypedClock(key, e.target.value));
+                        }}
                       />
                       {index === 0 && <button type="button" onClick={() => void commitBoilEvent(key, rowOffset, hhmmNow())}>עכשיו</button>}
                     </label>
@@ -5568,8 +5581,12 @@ export default function BrewFormStepper({
                     placeholder="HH:MM"
                     required
                     value={localValue("endBoilTime")}
+                    onFocus={() => rememberBoilClockBeforeEdit("endBoilTime")}
                     onChange={(e) => setLocal("endBoilTime", e.target.value)}
-                    onBlur={(e) => void commitEndBoil(correctTypedClock("endBoilTime", e.target.value))}
+                    onBlur={(e) => {
+                      if (changedBoilClockOnBlur("endBoilTime", e.target.value))
+                        void commitEndBoil(correctTypedClock("endBoilTime", e.target.value));
+                    }}
                   />
                 </label>
               </div>

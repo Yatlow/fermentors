@@ -206,3 +206,15 @@ test("ordinary hoppy lager #1601 schedule unchanged when first hop equals boil s
   assert.equal(changes.endBoilTime, "11:21");
   assert.equal(changes["outToFermentor.start"], "11:41");
 });
+
+test("end-boil and WP start are aliases, not chronology constraints on one another", () => {
+  const order = ["hop1.start", "endBoilTime", "wp.start", "wp.end"].map(key => ({key}));
+  assert.deepEqual(brewClockPath(order, "endBoilTime").map(x => x.key), ["hop1.start", "endBoilTime", "wp.end"]);
+  assert.deepEqual(brewClockPath(order, "wp.start").map(x => x.key), ["hop1.start", "wp.start", "wp.end"]);
+});
+test("focusing and leaving a generated clock without editing does not confirm it as manual", () => {
+  const form = readFileSync(new URL("../src/components/brewing/BrewFormStepper.tsx", import.meta.url), "utf8");
+  assert.match(form, /onFocus=\{\(\) => rememberBoilClockBeforeEdit\(key\)\}/);
+  assert.match(form, /if \(changedBoilClockOnBlur\(key, e\.target\.value\)\)/);
+  assert.match(form, /!changedBoilClockOnBlur\(/);
+});

@@ -8,7 +8,9 @@ export function brewClockPath<T extends { key: string }>(order: readonly T[], ke
   const hopChain = (k: string) => /^hop\d+\.start$/.test(k) ||
     ["endBoilTime", "wp.start", "wp.end", "outToFermentor.start", "yeastPitchTime", "outToFermentor.end"].includes(k);
   if (key === "boil.start") return order.filter(x => !lauter(x.key) && !hopChain(x.key));
-  if (hopChain(key)) return order.filter(x => !lauter(x.key) && x.key !== "boil.start");
+  if (hopChain(key)) return order.filter(x => !lauter(x.key) && x.key !== "boil.start" &&
+    !(key === "endBoilTime" && x.key === "wp.start") &&
+    !(key === "wp.start" && x.key === "endBoilTime"));
   if (lauter(key)) return order.filter(x => x.key !== "boil.start" && !hopChain(x.key));
   return order.filter(x => x.key !== "boil.start" && !hopChain(x.key));
 }
