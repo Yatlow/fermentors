@@ -20,6 +20,7 @@ import type { BrewRun } from "../../SERVICES/brewing/brewRun";
 import { mergeBrewRemotePreservingLocalEdits, reconcileBrewStartupFields, equivalentBrewingFieldValue, mergeBrewSheetEditDelta, persistConfirmedBrewMaterials, shouldPersistBrewUnmount, hasUnsavedBrewFields } from "../../SERVICES/brewing/brewSyncGuards";
 import { recordedBrewPosition, reviewedStepsFromRecordedWork } from "../../SERVICES/brewing/brewValidationProgress";
 import { confidentPmClockCorrection, currentRecordedBrewStage } from "../../SERVICES/brewing/brewChronology";
+import { autoBoilKey, brewClockPath, canAutoMoveBoilClock, planHopSchedule, planBoilTransferTimes } from "../../SERVICES/brewing/brewBoilSchedule";
 import { mashWaterFromSheetRow } from "../../SERVICES/brewing/mashWaterSheetRow";
 import { resolveBrewPrepSheetTargets, type BrewPrepSheetTargets } from "../../SERVICES/brewing/brewPrepSheetMapping";
 import { serverReadBrewSheetRange } from "../../SERVICES/brewing/brewingSheetServer";
@@ -589,6 +590,7 @@ function fieldsFromSheetRows(
     { key: "hop2", pattern: /^הוספת כ(?:שות|שת)\s*2$/i },
     { key: "hop3", pattern: /^הוספת כ(?:שות|שת)\s*3$/i },
     { key: "hop4", pattern: /^הוספת כ(?:שות|שת)\s*4$/i },
+    { key: "hop5", pattern: /^הוספת כ(?:שות|שת)\s*5$/i },
     { key: "wp", pattern: /סוף רתיחה.*תחילת\s*WP/i },
     { key: "outToFermentor", pattern: /^הוצאה לתסיסה$/i },
   ];
@@ -1260,13 +1262,6 @@ export default function BrewFormStepper({
     () => recipe.hops.filter((hop) => hop.purpose === "dryHop"),
     [recipe.hops],
   );
-
-  const totalBoilMinutes = useMemo(() => {
-    const values = boilHops
-      .map((hop) => Number(hop.boilMinutes))
-      .filter((value) => Number.isFinite(value) && value >= 0);
-    return values.length ? Math.max(...values) : 60;
-  }, [boilHops]);
 
   const startingPlato = useMemo(
     () =>
@@ -2308,6 +2303,12 @@ export default function BrewFormStepper({
 
 
   async function commitStageStart(stage: StageDef, value: string) {
+    if (stage.key === "wp") return commitEndBoil(value);
+    if (stage.key === "outToFermentor") {
+      if (rejectTimelineTime("outToFermentor.start", value)) return;
+      applyBoilClockPlan("outToFermentor.start", value, []);
+      return;
+    }
     if (
       rejectTimelineTime(`${stage.key}.start`, value, {
         ignoreNext: knownDuration(stage) !== null,
@@ -2394,6 +2395,14 @@ export default function BrewFormStepper({
     value: string,
   ) {
     if (field === "end") {
+      if (stage.key === "wp") {
+        if (rejectTimelineTime("wp.end", value)) return;
+        const latestFields = latestExecutionRef.current.blocks[String(currentBlock)]?.fields || fields;
+        const changes = canAutoMoveBoilClock(latestFields, "outToFermentor.start")
+          ? [{ key: "outToFermentor.start", value }] : [];
+        applyBoilClockPlan("wp.end", value, changes);
+        return;
+      }
       if (
         rejectTimelineTime(`${stage.key}.end`, value, {
           ignoreNext: true,
@@ -3114,7 +3123,7 @@ export default function BrewFormStepper({
   function correctTypedClock(key: string, raw: string): string {
     const value = normalizeUserTime(raw);
     if (!value) return raw;
-    const order = timelineOrder();
+    const order = brewClockPath(timelineOrder(), key);
     const index = order.findIndex((item) => item.key === key);
     if (index < 0) return raw;
 
@@ -3127,8 +3136,9 @@ export default function BrewFormStepper({
     // The first step of brew B/C may follow the end of A/B.
     if (!previous && currentBlock > 1) {
       const earlier = latestExecutionRef.current.blocks[String(currentBlock - 1)]?.fields || {};
-      for (let i = order.length - 1; i >= 0; i--) {
-        const time = String(earlier[order[i].key] || "").trim();
+      const earlierOrder = timelineOrder();
+      for (let i = earlierOrder.length - 1; i >= 0; i--) {
+        const time = String(earlier[earlierOrder[i].key] || "").trim();
         if (time) { previous = time; break; }
       }
     }
@@ -3136,7 +3146,7 @@ export default function BrewFormStepper({
     let next: string | null = null;
     for (let i = index + 1; i < order.length; i++) {
       const time = String(latestFields[order[i].key] || "").trim();
-      if (time) { next = time; break; }
+      if (time && !((key === "hop1.start" || key === "wp.end" || key === "endBoilTime" || key === "wp.start") && canAutoMoveBoilClock(latestFields, order[i].key))) { next = time; break; }
     }
 
     const corrected = confidentPmClockCorrection(value, previous, next);
@@ -3157,7 +3167,7 @@ export default function BrewFormStepper({
     options: { ignoreNext?: boolean } = {},
   ): string {
     if (!value) return "";
-    const order = timelineOrder();
+    const order = brewClockPath(timelineOrder(), key);
     const currentIndex = order.findIndex((item) => item.key === key);
     if (currentIndex < 0) return "";
 
@@ -3174,6 +3184,9 @@ export default function BrewFormStepper({
     for (let index = currentIndex + 1; index < order.length; index += 1) {
       const candidate = String(fields[order[index].key] || "").trim();
       if (candidate) {
+        // Editing the anchor is allowed to move its still-generated successors.
+        // A recorded/manual successor remains a real validation boundary.
+        if ((key === "hop1.start" || key === "wp.end" || key === "endBoilTime" || key === "wp.start") && canAutoMoveBoilClock(fields, order[index].key)) continue;
         next = { ...order[index], value: candidate };
         break;
       }
@@ -3452,83 +3465,54 @@ export default function BrewFormStepper({
       return;
     }
 
-    let nextExecution = setBrewingExecutionField(
-      execution,
-      currentBlock,
-      "boil.start",
-      value,
+    const nextExecution = setBrewingExecutionField(
+      latestExecutionRef.current, currentBlock, "boil.start", value,
     );
-    const writes: Array<{
-      range: string;
-      value: string | number | boolean | null;
-    }> = [{ range: stageCell(28, "E"), value }];
-
-    boilHops.forEach((hop, index) => {
-      const minutes = Number(hop.boilMinutes ?? 0);
-      const offset = Math.max(0, totalBoilMinutes - minutes);
-      const time = addMinutesToTime(value, offset);
-      nextExecution = setBrewingExecutionField(
-        nextExecution,
-        currentBlock,
-        `hop${index + 1}.start`,
-        time,
-      );
-      const hopStage = BOIL_STAGES[index + 1];
-      writes.push({
-        range: stageCell(hopStage?.rowOffset ?? 30 + index * 2, "E"),
-        value: time,
-      });
-    });
-
-    const endBoil = addMinutesToTime(value, totalBoilMinutes);
-    const wpEnd = addMinutesToTime(endBoil, 20);
-    nextExecution = setBrewingExecutionField(
-      nextExecution,
-      currentBlock,
-      "endBoilTime",
-      endBoil,
-    );
-    nextExecution = setBrewingExecutionField(
-      nextExecution,
-      currentBlock,
-      "wp.start",
-      endBoil,
-    );
-    nextExecution = setBrewingExecutionField(
-      nextExecution,
-      currentBlock,
-      "wp.end",
-      wpEnd,
-    );
-    nextExecution = setBrewingExecutionField(
-      nextExecution,
-      currentBlock,
-      "outToFermentor.start",
-      wpEnd,
-    );
-    writes.push(
-      {
-        range: stageCell(38, "E"),
-        value: endBoil,
-      },
-      {
-        range: stageCell(38, "F"),
-        value: wpEnd,
-      },
-      {
-        range: stageCell(40, "E"),
-        value: wpEnd,
-      },
-    );
-
     setExecution(nextExecution);
     publishRecordedProgress(nextExecution);
-    await writeSheet("boil.start", writes);
+    await writeSheet("boil.start", [{ range: stageCell(28, "E"), value }]);
+  }
+
+  function boilClockCell(key: string): string {
+    if (key === "endBoilTime" || key === "wp.start") return stageCell(38, "E");
+    if (key === "wp.end") return stageCell(38, "F");
+    if (key === "outToFermentor.start") return stageCell(40, "E");
+    const index = Number(/^hop(\d+)\.start$/.exec(key)?.[1]);
+    if (!Number.isInteger(index) || index < 1 || index > 5) throw new Error("Unknown hop clock " + key);
+    // Hop rows 4/5 must use their own semantic label, not WP's offset.
+    if (index >= 4) {
+      const row = Number(fields[`__sheetRow.stage.hop${index}`]);
+      const fermentationRow = Number(fields["__sheetRow.fermentation"]) || fermentationStartingRow(run.tankType);
+      if (Number.isSafeInteger(row) && row > 0 && row < fermentationRow) return `'גיליון1'!E${row}`;
+      if (index === 5 && run.sheetId) throw new Error("חסר מיפוי שורת כשות 5");
+    }
+    return stageCell(28 + index * 2, "E");
+  }
+
+  function applyBoilClockPlan(
+    key: string, value: string, changes: Array<{ key: string; value: string }>,
+    manualAliases: string[] = [],
+  ) {
+    let nextExecution = latestExecutionRef.current;
+    const writes = new Map<string, string>();
+    for (const manual of [key, ...manualAliases]) {
+      nextExecution = setBrewingExecutionField(nextExecution, currentBlock, manual, value);
+      nextExecution = setBrewingExecutionField(nextExecution, currentBlock, autoBoilKey(manual), "manual");
+      writes.set(boilClockCell(manual), value);
+    }
+    for (const change of changes) {
+      nextExecution = setBrewingExecutionField(nextExecution, currentBlock, change.key, change.value);
+      nextExecution = setBrewingExecutionField(nextExecution, currentBlock, autoBoilKey(change.key), change.value);
+      writes.set(boilClockCell(change.key), change.value);
+    }
+    setExecution(nextExecution);
+    publishRecordedProgress(nextExecution);
+    writeSheet(key, Array.from(writes, ([range, value]) => ({ range, value })));
   }
 
   async function commitBoilEvent(
     key: string,
-    rowOffset: number,
+    _rowOffset: number,
     raw: string,
   ) {
     const value = normalizeUserTime(raw);
@@ -3542,12 +3526,11 @@ export default function BrewFormStepper({
     }
     if (rejectTimelineTime(key, value)) return;
 
-    await commit(key, value, [
-      { range: stageCell(rowOffset, "E"), value },
-    ]);
-    publishRecordedProgress(
-      setBrewingExecutionField(latestExecutionRef.current, currentBlock, key, value),
-    );
+    const latestFields = latestExecutionRef.current.blocks[String(currentBlock)]?.fields || fields;
+    const changes = key === "hop1.start"
+      ? planHopSchedule(latestFields, value, boilHops.map(hop => Number(hop.boilMinutes ?? 0)))
+      : [];
+    applyBoilClockPlan(key, value, changes);
   }
 
   function hopDose(
@@ -3686,45 +3669,13 @@ export default function BrewFormStepper({
     }
 
     if (
-      rejectTimelineTime("endBoilTime", value, {
-        ignoreNext: true,
-      })
+      rejectTimelineTime("endBoilTime", value)
     ) {
       return;
     }
 
-    const wpEnd = addMinutesToTime(value, 20);
-    let nextExecution = setBrewingExecutionField(
-      execution,
-      currentBlock,
-      "endBoilTime",
-      value,
-    );
-    nextExecution = setBrewingExecutionField(
-      nextExecution,
-      currentBlock,
-      "wp.start",
-      value,
-    );
-    nextExecution = setBrewingExecutionField(
-      nextExecution,
-      currentBlock,
-      "wp.end",
-      wpEnd,
-    );
-    nextExecution = setBrewingExecutionField(
-      nextExecution,
-      currentBlock,
-      "outToFermentor.start",
-      wpEnd,
-    );
-    setExecution(nextExecution);
-    publishRecordedProgress(nextExecution);
-    await writeSheet("endBoilTime", [
-      { range: stageCell(38, "E"), value },
-      { range: stageCell(38, "F"), value: wpEnd },
-      { range: stageCell(40, "E"), value: wpEnd },
-    ]);
+    const latestFields = latestExecutionRef.current.blocks[String(currentBlock)]?.fields || fields;
+    applyBoilClockPlan("endBoilTime", value, planBoilTransferTimes(latestFields, value), ["wp.start"]);
   }
 
   async function commitYeastPitch(raw: string) {
@@ -3796,7 +3747,7 @@ export default function BrewFormStepper({
       key.startsWith("sheetRawMaterial.") ||
       /^rinse[1-7]\.(time|amount|temp|kettle|grant)$/.test(key) ||
       /^hop[1-4]\.(amountGrams|alphaOverride)$/.test(key) ||
-      /^(mashIn|rest1|heat1|rest2|heat2|rest3|heat3|transferLt|restLt|circulation|outToBoil|endTransfer|boil|hop1|hop2|hop3|hop4|wp|outToFermentor)\.(start|end|temp|note)$/.test(
+      /^(mashIn|rest1|heat1|rest2|heat2|rest3|heat3|transferLt|restLt|circulation|outToBoil|endTransfer|boil|hop1|hop2|hop3|hop4|hop5|wp|outToFermentor)\.(start|end|temp|note)$/.test(
         key,
       )
     );
@@ -4308,11 +4259,24 @@ export default function BrewFormStepper({
     }));
   }
 
+  function rememberBoilClockBeforeEdit(key: string) {
+    stageTimeBeforeEditRef.current[`${currentBlock}:${key}`] = localValue(key);
+  }
+
+  function changedBoilClockOnBlur(key: string, raw: string): boolean {
+    const editKey = `${currentBlock}:${key}`;
+    const before = stageTimeBeforeEditRef.current[editKey];
+    delete stageTimeBeforeEditRef.current[editKey];
+    return before === undefined || normalizeUserTime(raw) !== normalizeUserTime(before);
+  }
+
   async function commitTypedStageTime(
     stage: StageDef,
     field: "start" | "end",
     raw: string,
   ) {
+    if ((stage.key === "wp" || (stage.key === "outToFermentor" && field === "start")) &&
+        !changedBoilClockOnBlur(`${stage.key}.${field}`, raw)) return;
     const normalized = normalizeUserTime(correctTypedClock(`${stage.key}.${field}`, raw));
     if (normalized === null) {
       restoreCommittedField(`${stage.key}.${field}`);
@@ -5517,11 +5481,14 @@ export default function BrewFormStepper({
                         placeholder="HH:MM"
                         required
                         value={localValue(key)}
+                        onFocus={() => rememberBoilClockBeforeEdit(key)}
                         onChange={(e) => setLocal(key, e.target.value)}
-                        onBlur={(e) =>
-                          void commitBoilEvent(key, rowOffset, correctTypedClock(key, e.target.value))
-                        }
+                        onBlur={(e) => {
+                          if (changedBoilClockOnBlur(key, e.target.value))
+                            void commitBoilEvent(key, rowOffset, correctTypedClock(key, e.target.value));
+                        }}
                       />
+                      {index === 0 && <button type="button" onClick={() => void commitBoilEvent(key, rowOffset, hhmmNow())}>עכשיו</button>}
                     </label>
                     {(() => {
                       const dose = hopDose(hop);
@@ -5603,7 +5570,7 @@ export default function BrewFormStepper({
               <div className="brew-boil-event-row brew-boil-end-row">
                 <div>
                   <strong>סוף רתיחה</strong>
-                  <small>{totalBoilMinutes} דק׳ מתחילת הרתיחה</small>
+                  <small>{boilHops.length ? `${boilHops[0].boilMinutes ?? 0} דק׳ מכשות 1` : "הזנה ידנית"}</small>
                 </div>
                 <label>
                   שעה
@@ -5614,8 +5581,12 @@ export default function BrewFormStepper({
                     placeholder="HH:MM"
                     required
                     value={localValue("endBoilTime")}
+                    onFocus={() => rememberBoilClockBeforeEdit("endBoilTime")}
                     onChange={(e) => setLocal("endBoilTime", e.target.value)}
-                    onBlur={(e) => void commitEndBoil(correctTypedClock("endBoilTime", e.target.value))}
+                    onBlur={(e) => {
+                      if (changedBoilClockOnBlur("endBoilTime", e.target.value))
+                        void commitEndBoil(correctTypedClock("endBoilTime", e.target.value));
+                    }}
                   />
                 </label>
               </div>

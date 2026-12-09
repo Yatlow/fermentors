@@ -43,6 +43,11 @@ export function mergeBrewSheetEditDelta(
     for (const [key, value] of Object.entries(block.fields || {})) {
       if (value !== oldFields[key] && currentFields[key] === oldFields[key]) {
         fields[key] = value;
+        // A Sheet edit to a calculated clock is an operator override, including deletion.
+        const autoKey = "__autoBoil." + key;
+        if (/^hop[1-5]\.start$|^endBoilTime$|^wp\.(start|end)$|^outToFermentor\.start$/.test(key)) {
+          fields[autoKey] = "manual";
+        }
         changed = true;
         blockChanged = true;
       }

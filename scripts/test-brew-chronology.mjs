@@ -160,3 +160,61 @@ test("fermentation table defaults newest-first; timeline opens latest without re
   assert.match(timeline, /scrollToLatest\("instant"\)/);
   assert.match(timeline, /לאירוע האחרון/);
 });
+
+const scheduleSource = readFileSync(new URL("../src/SERVICES/brewing/brewBoilSchedule.ts", import.meta.url), "utf8");
+const scheduleJs = ts.transpileModule(scheduleSource, {
+  compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+}).outputText;
+const { autoBoilKey, brewClockPath, planHopSchedule } = await import(
+  "data:text/javascript;base64," + Buffer.from(scheduleJs).toString("base64")
+);
+
+test("winter #1600 A: independent boil/transfer clocks and 60/15 minute hops", () => {
+  const order = ["outToBoil.start", "rinse1.time", "endTransfer.start", "boil.start", "hop1.start", "hop2.start", "endBoilTime", "wp.start"].map(key => ({ key }));
+  assert.deepEqual(brewClockPath(order, "boil.start").map(x => x.key), ["outToBoil.start", "boil.start"]);
+  assert.deepEqual(brewClockPath(order, "endTransfer.start").map(x => x.key), ["outToBoil.start", "rinse1.time", "endTransfer.start"]);
+  assert.deepEqual(brewClockPath(order, "hop1.start").map(x => x.key), ["outToBoil.start", "hop1.start", "hop2.start", "endBoilTime", "wp.start"]);
+  const fields = { "boil.start": "14:32", "endTransfer.start": "16:20" };
+  const result = Object.fromEntries(planHopSchedule(fields, "17:10", [60, 15]).map(x => [x.key, x.value]));
+  assert.deepEqual(result, { "hop2.start": "17:55", endBoilTime: "18:10", "wp.start": "18:10", "wp.end": "18:30", "outToFermentor.start": "18:30" });
+});
+
+test("winter #1600 B: midnight dates and no false rollover after transfer", () => {
+  const fields = { brewDate: "2026-09-29", "outToBoil.start": "22:02", "endTransfer.start": "01:17", "boil.start": "22:19", "hop1.start": "03:29", "hop2.start": "04:14", "wp.start": "04:29", "outToFermentor.start": "04:49" };
+  const winterStages = ["outToBoil", "endTransfer", "boil", "hop1", "hop2", "wp", "outToFermentor"].map(key => ({ key, label: key }));
+  const latest = currentRecordedBrewStage({1:{fields}}, winterStages, 1, "29/09/2026", new Date(2026, 8, 30, 1, 30));
+  assert.equal(latest.stage.key, "endTransfer");
+  const later = currentRecordedBrewStage({1:{fields}}, winterStages, 1, "29/09/2026", new Date(2026, 8, 30, 4, 40));
+  assert.equal(later.stage.key, "wp");
+  assert.equal(new Date(later.recordedAt).getDate(), 30);
+});
+
+test("legacy #1447/manual values are never replaced; only generated values move", () => {
+  const fields = { "hop2.start": "00:44", endBoilTime: "00:59", "wp.start": "00:59", "wp.end": "01:19", "outToFermentor.start": "01:19" };
+  assert.deepEqual(planHopSchedule(fields, "23:50", [60, 15]), []);
+  const generated = { "hop2.start": "00:44", [autoBoilKey("hop2.start")]: "00:44" };
+  const changes = Object.fromEntries(planHopSchedule(generated, "23:50", [60, 15]).map(x => [x.key, x.value]));
+  assert.equal(changes["hop2.start"], "00:35");
+  assert.equal(changes.endBoilTime, "00:50");
+  assert.equal(changes["wp.end"], "01:10");
+  assert.equal(planHopSchedule({...generated, "hop2.start":"00:47"}, "23:50", [60, 15]).some(x => x.key === "hop2.start"), false);
+});
+
+test("ordinary hoppy lager #1601 schedule unchanged when first hop equals boil start", () => {
+  const changes = Object.fromEntries(planHopSchedule({}, "10:21", [60, 0]).map(x => [x.key, x.value]));
+  assert.equal(changes["hop2.start"], "11:21");
+  assert.equal(changes.endBoilTime, "11:21");
+  assert.equal(changes["outToFermentor.start"], "11:41");
+});
+
+test("end-boil and WP start are aliases, not chronology constraints on one another", () => {
+  const order = ["hop1.start", "endBoilTime", "wp.start", "wp.end"].map(key => ({key}));
+  assert.deepEqual(brewClockPath(order, "endBoilTime").map(x => x.key), ["hop1.start", "endBoilTime", "wp.end"]);
+  assert.deepEqual(brewClockPath(order, "wp.start").map(x => x.key), ["hop1.start", "wp.start", "wp.end"]);
+});
+test("focusing and leaving a generated clock without editing does not confirm it as manual", () => {
+  const form = readFileSync(new URL("../src/components/brewing/BrewFormStepper.tsx", import.meta.url), "utf8");
+  assert.match(form, /onFocus=\{\(\) => rememberBoilClockBeforeEdit\(key\)\}/);
+  assert.match(form, /if \(changedBoilClockOnBlur\(key, e\.target\.value\)\)/);
+  assert.match(form, /!changedBoilClockOnBlur\(/);
+});
