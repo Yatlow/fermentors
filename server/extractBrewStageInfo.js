@@ -32,7 +32,7 @@ const STAGE_DEFS = [
   { code: 70, name: "הוצאה לבישול", regex: /הוצאה\s*לבישול/ },
   { code: 80, name: "שטיפה", regex: /שטיפה\s*(\d+)/, indexed: true },
   { code: 90, name: "סוף העברה", regex: /סוף\s*העברה/ },
-  { code: 100, name: "רתיחה", regex: /רתיחה\s*100/ },
+  { code: 100, name: "רתיחה", regex: /^(?:תחילת\s+)?רתיחה(?:\s*100\s*°?\s*C?)?$/i },
   { code: 110, name: "סוף רתיחה", regex: /סוף\s*רתיחה/ },
   { code: 120, name: "הוצאה לתסיסה", regex: /הוצאה\s*לתסיסה/ }
 ];
@@ -482,9 +482,18 @@ function brewStageBuildDatedStages_(rawStages, blockDate) {
 
   let cursorDate = brewStageStartOfDay_(blockDate);
   let cursorMinutes = null;
+  let lauterAnchor = null;
+  let boilEndBranchStarted = false;
 
   rawStages.forEach(function (raw) {
     let startDateTime;
+    if (raw.code === 100 || (!boilEndBranchStarted && raw.code >= 110)) {
+      if (lauterAnchor) {
+        cursorDate = new Date(lauterAnchor.date.getTime());
+        cursorMinutes = lauterAnchor.minutes;
+      }
+      if (raw.code >= 110) boilEndBranchStarted = true;
+    }
 
     if (
       cursorMinutes !== null &&
@@ -495,6 +504,7 @@ function brewStageBuildDatedStages_(rawStages, blockDate) {
 
     startDateTime = brewStageDateWithMinutes_(cursorDate, raw.startMinutes);
     cursorMinutes = raw.startMinutes;
+    if (raw.code === 70) lauterAnchor = { date: new Date(cursorDate.getTime()), minutes: cursorMinutes };
 
     let endDateTime = null;
 
@@ -764,11 +774,12 @@ function extractBrewStageInfo(spreadSheetId, fermentorHint) {
   for (let bi = startedBlocks.length - 1; bi >= 0 && !currentStage; bi--) {
     const stages = startedBlocks[bi].stages;
 
-    for (let si = stages.length - 1; si >= 0; si--) {
-      if (stages[si].startDateTime.getTime() <= now.getTime()) {
-        currentStage = stages[si];
+    for (let si = 0; si < stages.length; si++) {
+      const candidate = stages[si];
+      if (candidate.startDateTime.getTime() <= now.getTime() &&
+          (!currentStage || candidate.startDateTime.getTime() >= currentStage.startDateTime.getTime())) {
+        currentStage = candidate;
         currentBlockIndex = startedBlocks[bi].blockIndex;
-        break;
       }
     }
   }

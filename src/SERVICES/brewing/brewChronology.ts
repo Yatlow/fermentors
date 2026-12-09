@@ -84,8 +84,20 @@ export function currentRecordedBrewStage<T extends ClockStage>(
 
     let previousMinutes: number | null = null;
     let dayOffset = 0;
+    let lauterAnchor: { minutes: number; offset: number } | null = null;
+    let hopBranchStarted = false;
 
     stages.forEach((stage) => {
+      if (stage.key === "boil" || (!hopBranchStarted && /^hop\d+$|^wp$|^outToFermentor$/.test(stage.key))) {
+        // The physical boil may start before the final rinse or even before
+        // midnight while transfer finishes the next day. Date it from the
+        // beginning of transfer, not from the preceding row.
+        if (lauterAnchor) {
+          previousMinutes = lauterAnchor.minutes;
+          dayOffset = lauterAnchor.offset;
+        }
+        if (stage.key !== "boil") hopBranchStarted = true;
+      }
       const start = stageStartClock(fields, stage);
       const end = String(fields[`${stage.key}.end`] || "").trim();
       for (const raw of [start, end]) {
@@ -94,6 +106,7 @@ export function currentRecordedBrewStage<T extends ClockStage>(
         if (previousMinutes !== null &&
             previousMinutes - minutes > ROLLOVER_GAP_MINUTES) dayOffset++;
         previousMinutes = minutes;
+        if (stage.key === "outToBoil") lauterAnchor = { minutes, offset: dayOffset };
 
         const when = new Date(day.getTime());
         when.setDate(when.getDate() + dayOffset);

@@ -126,3 +126,28 @@ assert.equal(parsed.currentStage?.name, "שטיפה 5");
 assert.equal(standAlone.brewStageFormatHHMM_(parsed.currentStage?.startDateTime), "10:32");
 
 console.log("ACTION-0 empty-stage no-op, real rollback, and one-read stage sync passed");
+
+const winterRows = Array.from({ length: 50 }, () => Array(8).fill(""));
+winterRows[7][3] = "פעולה"; winterRows[7][4] = "ש. התחלה"; winterRows[7][5] = "ש. סיום";
+for (const [row, label, time] of [
+  [23, "הוצאה לבישול", "22:02"],
+  [26, "שטיפה 1", "22:48"],
+  [28, "שטיפה 3", "00:00"],
+  [29, "שטיפה 4", "00:39"],
+  [34, "סוף העברה", "01:17"],
+  [36, "תחילת רתיחה", "22:19"],
+  [46, "סוף רתיחה תחילת WP", "04:29"],
+  [48, "הוצאה לתסיסה", "04:49"],
+]) {
+  winterRows[row][3] = label; winterRows[row][4] = time;
+}
+const winterRaw = standAlone.brewStageExtractRawStages_(winterRows, 0, 49);
+assert.ok(winterRaw.some(x => x.code === 100), "winter physical boil label recognized");
+const dated = standAlone.brewStageBuildDatedStages_(winterRaw, new Date(2026, 8, 29));
+const physicalBoil = dated.find(x => x.code === 100);
+const transferEnd = dated.find(x => x.code === 90);
+const fermentorTransfer = dated.find(x => x.code === 120);
+assert.equal(physicalBoil.startDateTime.getDate(), 29);
+assert.equal(transferEnd.startDateTime.getDate(), 30);
+assert.equal(fermentorTransfer.startDateTime.getDate(), 30);
+assert.ok(physicalBoil.startDateTime < transferEnd.startDateTime);
