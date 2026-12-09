@@ -675,6 +675,19 @@ function executePostAction_(data) {
     };
   }
 
+  if (data.action === "BrewSheetResolvePrevious") {
+    return { success: true, action: data.action, result: brewingSheetResolvePrevious_(data) };
+  }
+
+  if (data.action === "BrewDeleteAudit") {
+    logToSheet("BREW_DELETE_RESULT " + JSON.stringify({
+      tank: String(data.tankNumber || ""), deletedBatch: String(data.batchNumber || ""),
+      restoredBatch: String(data.restoredBatch || ""), restoreSource: String(data.restoreSource || ""),
+      result: String(data.result || "")
+    }));
+    return { success: true, action: data.action, result: { logged: true } };
+  }
+
   if (data.action === "BrewSheetTrash") {
     return {
       success: true,

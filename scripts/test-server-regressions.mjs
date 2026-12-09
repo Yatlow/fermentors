@@ -394,6 +394,7 @@ const cycle = loadAppsScript("server/fermentor-cycle-optimization.js", {
     },
     processAction0() {},
     processAction1() {},
+    action5ActiveBatches_: () => new Set(),
     processAction5: (_fermentor, context) => {
       seenContext = context;
     },
@@ -714,4 +715,11 @@ console.log("Critical server regression tests passed");
     /Refusing non-date write/,
     "defense in depth: a grain label must never overwrite the brew date",
   );
+}
+
+{
+  const pending = [{ batchNumber: "1627", tankNumber: "5", sheetUrl: "new" }, { batchNumber: "1626", tankNumber: "7", sheetUrl: "other" }];
+  assert.equal(action.findNextPendingBrewForTank_("5", null, "", pending).batchNumber, "1627");
+  assert.equal(action.findNextPendingBrewForTank_("5", null, "old", pending), null);
+  assert.equal(action.findNextPendingBrewForTank_("6", null, "", pending), null);
 }
