@@ -41,8 +41,8 @@ jobs:
           node --test scripts/test-sheet-sync-outbox.mjs
       - name: Check explicit staging operation
         env:
-          OPERATION: ${{ github.event_name == 'push' && github.event.head_commit.message == 'Stage current source on Shapiro HEAD [shapiro-stage-head]' && 'push-staging-head' || inputs.operation || 'validate' }}
-          CONFIRMATION: ${{ github.event_name == 'push' && github.event.head_commit.message == 'Stage current source on Shapiro HEAD [shapiro-stage-head]' && 'SHAPIRO_STAGING_ONLY' || inputs.confirmation || '' }}
+          OPERATION: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[shapiro-stage-head]') && 'push-staging-head' || inputs.operation || 'validate' }}
+          CONFIRMATION: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[shapiro-stage-head]') && 'SHAPIRO_STAGING_ONLY' || inputs.confirmation || '' }}
         run: |
           set -euo pipefail
           case "$OPERATION" in
@@ -58,7 +58,7 @@ jobs:
         shell: bash
         env:
           CLASPRC_SHAPIRO_JSON: ${{ secrets.CLASPRC_SHAPIRO_JSON }}
-          OPERATION: ${{ inputs.operation || 'validate' }}
+          OPERATION: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[shapiro-stage-head]') && 'push-staging-head' || inputs.operation || 'validate' }}
         run: |
           set -euo pipefail
           umask 077
