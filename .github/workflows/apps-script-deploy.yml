@@ -1,11 +1,11 @@
-name: Deploy Apps Script
+name: Deploy Apps Script (Shapiro account)
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
     paths:
       - "server/**"
+      - "cellar-listener/**"
       - ".github/scripts/validate-apps-script-runtime.mjs"
       - ".github/workflows/apps-script-deploy.yml"
   workflow_dispatch:
@@ -15,67 +15,61 @@ permissions:
 
 concurrency:
   group: apps-script-production
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   deploy:
-    name: Push and update Web App
+    name: Push new Shapiro Apps Script versions
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: server
-
+    environment: shapiro-production
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          node-version: "20"
-
-      - name: Build shared shipment picker for Apps Script
-        working-directory: .
+          node-version: '22'
+      - name: Build source and validate
         run: |
           npm ci
           npx --yes esbuild src/SERVICES/planning/shipmentDecisionPicking.ts --bundle --platform=neutral --format=iife --global-name=SharedShipmentPicking --target=es2020 --outfile=server/sharedShipmentPicking.generated.js
-
-      - name: Install clasp
-        run: npm install --global @google/clasp
-
-      - name: Restore clasp credentials
-        env:
-          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
-        run: |
-          if [ -z "$CLASPRC_JSON" ]; then
-            echo "Missing GitHub Actions secret: CLASPRC_JSON"
-            exit 1
-          fi
-          printf '%s' "$CLASPRC_JSON" > "$HOME/.clasprc.json"
-          chmod 600 "$HOME/.clasprc.json"
-
-      - name: Validate Apps Script project
-        run: |
-          test -f .clasp.json
-          test -f appsscript.json
-          for file in *.js; do
-            echo "Syntax check: $file"
-            node --check "$file"
-          done
-          cd ..
+          for file in server/*.js cellar-listener/*.js; do node --check "$file"; done
           node .github/scripts/validate-apps-script-runtime.mjs
-
-      - name: Push Apps Script sources
-        run: clasp push --force
-
-      - name: Update production Web App deployment
+          node --test scripts/test-sheet-sync-outbox.mjs
+      - name: Install clasp
+        run: npm install --global @google/clasp@3.4.1
+      - name: Authenticate as the brewery account and deploy both scripts
+        shell: bash
         env:
-          # This deployment id is already public in the Web App URL used by the frontend.
-          APPS_SCRIPT_DEPLOYMENT_ID: AKfycbzSq8vnL_P9DOkiXluKReSUNFILqlRkK-WxnPC_Q0BNt23rFHbLpRlkvPudbqElqw5h
+          CLASPRC_SHAPIRO_JSON: ${{ secrets.CLASPRC_SHAPIRO_JSON }}
         run: |
-          clasp deploy \
-            --deploymentId "$APPS_SCRIPT_DEPLOYMENT_ID" \
-            --description "GitHub ${GITHUB_SHA::7}"
-
-      - name: Show deployments
-        run: clasp deployments
+          set -euo pipefail
+          test -n "${CLASPRC_SHAPIRO_JSON:-}" || { echo '::error::shapiro-production environment credential not set'; exit 1; }
+          umask 077
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          auth="$work/.clasprc.json"
+          printf '%s' "$CLASPRC_SHAPIRO_JSON" > "$auth"
+          unset CLASPRC_SHAPIRO_JSON
+          chmod 600 "$auth"
+          clasp --auth "$auth" --json show-authorized-user > "$work/user.json"
+          node - "$work/user.json" <<'NODE'
+          const fs = require('node:fs');
+          const user = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+          if (!user.loggedIn || String(user.email || '').toLowerCase() !== 'app@shapirobeer.co.il') {
+            throw new Error('Refusing deploy under incorrect Google account');
+          }
+          NODE
+          deploy_script() {
+            local name="$1" expected_script="$2" expected_deployment="$3"
+            (
+              cd "$name"
+              node - .clasp.json "$expected_script" <<'NODE'
+          const fs=require('node:fs');
+          const c=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));
+          if(c.scriptId!==process.argv[3])throw new Error('Unexpected Apps Script project target');
+          NODE
+              clasp --auth "$auth" push --force
+              clasp --auth "$auth" deploy --deploymentId "$expected_deployment" --description "GitHub ${GITHUB_SHA::7}"
+            )
+          }
+          deploy_script server 1gMoMFhhvszpAuFYJw_rDP2UOpqbGBYXvt6GngHOFEe9Va_L_j139GIaV AKfycbyc2K7EPOKcEI4uY9-luD__ZcKuotuz2LfoUUUhcbAWtolHUI3qe45JtbI7hCUDoY8aTQ
+          deploy_script cellar-listener 17Wpcc-MkSoiZ3Y2NFg3R-3RDib2mDK6lxuAsEovLxROxFb_O4WKI96BH AKfycbxdldUogDSqjUM_Ojg-lEw_7sYOh2ofhQe7VbOdYb7869WffTpTWGo3hBtCjpgZcN6d

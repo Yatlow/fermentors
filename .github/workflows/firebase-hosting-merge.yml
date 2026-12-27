@@ -28,6 +28,8 @@ jobs:
         run: npm ci && npm test && npm run build
         env:
           VITE_APP_VERSION: ${{ github.sha }}
+          # Cutover build only; PR previews retain their existing endpoint.
+          VITE_APPS_SCRIPT_URL: https://script.google.com/macros/s/AKfycbyc2K7EPOKcEI4uY9-luD__ZcKuotuz2LfoUUUhcbAWtolHUI3qe45JtbI7hCUDoY8aTQ/exec
           VITE_GOOGLE_CLIENT_ID: ${{ vars.VITE_GOOGLE_CLIENT_ID }}
           VITE_QUALITY_TURNSTILE_SITE_KEY: ${{ vars.VITE_QUALITY_TURNSTILE_SITE_KEY }}
 
