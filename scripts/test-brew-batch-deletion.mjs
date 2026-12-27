@@ -8,7 +8,7 @@ const source = read("../src/SERVICES/brewing/brewDeletionPolicy.ts");
 const compiled = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
 }).outputText;
-const { batchDeletionBlockReason: reason } = await import(
+const { batchDeletionBlockReason: reason, getBrewRestorePlan, buildBrewRestoreFields } = await import(
   "data:text/javascript;base64," + Buffer.from(compiled).toString("base64")
 );
 const tank = (action = 0, extra = {}) => ({
@@ -60,8 +60,34 @@ test("batch rename is removed end-to-end, while manual tank reassignment is unto
   assert.match(reassignment, /assignAndRefreshTank/);
   assert.match(view, /await assertBatchCanBeDeleted\(run\.batchNumber\)/);
   assert.match(view, /await assertBatchCanBeDeleted\(run\.batchNumber, tank\.id\)/);
-  assert.equal((view.match(/const cleanup = writeBatch\(db\)/g) || []).length, 2);
-  assert.equal((view.match(/await cleanup\.commit\(\)/g) || []).length, 2);
+  assert.equal((view.match(/const cleanup = writeBatch\(db\)/g) || []).length, 1);
+  assert.equal((view.match(/await cleanup\.commit\(\)/g) || []).length, 1);
+  assert.match(view, /await runTransaction\(db/);
   assert.match(view, /serverTrashBrewSheet\(run\.sheetId\)/);
+  assert.match(view, /serverTrashBrewSheet\(run\.sheetId, audit\)/);
   assert.match(view, /\+ יצירת בישול חדש/);
+});
+
+test("snapshot survives current cellar synchronization and restores only batch fields", () => {
+  const state = { batchNumber: "1610", sheetUrl: "old", action: 5, tankStatus: true, currentData: { kegs: 10 }, cellarState: { batchNumber: "1610" }, tankNumber: "5" };
+  const tank = { cellarState: { batchNumber: "1627", signature: "new" }, preBrewSnapshot: { version: 1, assignedBatch: "1627", assignedSheetUrl: "new", state } };
+  const plan = getBrewRestorePlan(tank, "1627", "new");
+  assert.equal(plan.source, "preBrewSnapshot");
+  const fields = buildBrewRestoreFields(plan, "DELETE");
+  assert.equal(fields.batchNumber, "1610");
+  assert.deepEqual(fields.cellarState, { batchNumber: "1610" });
+  assert.equal(fields.preBrewSnapshot, "DELETE");
+  assert.equal(fields.brewProgress, "DELETE");
+  assert.equal(fields.tankNumber, undefined);
+  assert.equal(getBrewRestorePlan(tank, "1627", "different"), null);
+  assert.equal(getBrewRestorePlan(tank, "1628", "new"), null);
+});
+test("legacy full snapshot works; derived cellar state does not", () => {
+  assert.equal(getBrewRestorePlan({ cellarState: { batchNumber: "1610", action: 5, tankStatus: true, sheetUrl: "old" } }, "1627", "new").source, "legacySnapshot");
+  assert.equal(getBrewRestorePlan({ cellarState: { batchNumber: "1610", signature: "s" } }, "1627", "new"), null);
+});
+test("known genuinely empty previous state may be restored without invented batch", () => {
+  const plan = getBrewRestorePlan({ preBrewSnapshot: { version: 1, assignedBatch: "1627", assignedSheetUrl: "new", state: { action: 5, tankStatus: true, batchNumber: "", sheetUrl: "" } } }, "1627", "new");
+  assert.ok(plan);
+  assert.equal(buildBrewRestoreFields(plan, "DELETE").batchNumber, "");
 });

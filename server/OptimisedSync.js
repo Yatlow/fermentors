@@ -61,7 +61,8 @@ function runActionFlow_(fermentors) {
   const action5Context = {
     pendingBrews: null,
     candidates: null,
-    brewExtractCache: {}
+    brewExtractCache: {},
+    activeBatches: action5ActiveBatches_(fermentors)
   };
 
   fermentors.forEach(function (fermentorEntry) {

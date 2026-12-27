@@ -81,11 +81,15 @@ function currentNoteShowsCooling(tank: Tank): boolean {
 }
 
 export async function getTankStage(tank: Tank): Promise<TankStageInfo> {
-  if (!tank.batchNumber) {
+  const action = Number(tank.action);
+  if (tank.tankStatus === true && (action === 3 || action === 4 || action === 5)) {
+    return STAGE_INFO[action];
+  }
+  if (!batchKey(tank.batchNumber)) {
     return STAGE_INFO[3];
   }
 
-  if (tank.action === 0) {
+  if (action === 0) {
     return STAGE_INFO[0];
   }
 
