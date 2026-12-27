@@ -1,8 +1,10 @@
 import {
   collection,
   doc,
-  getDocs,
+  documentId,
   limit,
+  orderBy,
+  getDocs,
   query,
   setDoc,
   where,
@@ -26,27 +28,27 @@ export type MashAcidHistoryRow = {
   sheetUrl: string;
 };
 
-const CACHE_PREFIX = "fermentors:brewing:acid-history:v5:";
-const CACHE_TTL_MS = 12 * 60 * 60 * 1000;
+const CACHE_PREFIX = "fermentors:brewing:acid-history:v7:";
+const CACHE_TTL_MS = 5 * 60 * 1000;
 
 
-function acidStyleAliases(style: string): string[] {
+export function acidStyleAliases(style: string): string[] {
   const key = String(style || "").trim().toLowerCase().replace(/\s+(משולש|כפול|בודד)$/, "");
   if (key === "חיטה" || key === "wheat") return ["חיטה", "wheat"];
   if (key === "פייל" || key === "pale" || key === "pale ale") return ["פייל", "pale", "pale ale"];
-  if (key === "הופי" || key === "hoppy") return ["הופי", "hoppy"];
+  if (["הופי", "hoppy", "הופי לאגר", "hoppy lager"].includes(key)) return ["הופי", "hoppy", "הופי לאגר", "hoppy lager"];
   if (key === "לאגר" || key === "lager") return ["לאגר", "lager"];
   if (key === "סטאוט" || key === "stout") return ["סטאוט", "stout"];
   if (key === "ipa") return ["ipa"];
   return [key];
 }
-function cacheKey(style: string) {
-  return CACHE_PREFIX + acidStyleAliases(style)[0];
+function cacheKey(style: string, currentBatch: string) {
+  return CACHE_PREFIX + acidStyleAliases(style)[0] + ":" + currentBatch;
 }
 
-function loadCached(style: string): MashAcidHistoryRow[] | null {
+function loadCached(style: string, currentBatch: string): MashAcidHistoryRow[] | null {
   try {
-    const raw = window.localStorage.getItem(cacheKey(style));
+    const raw = window.localStorage.getItem(cacheKey(style, currentBatch));
     if (!raw) return null;
     const parsed = JSON.parse(raw) as {
       savedAt?: number;
@@ -65,10 +67,10 @@ function loadCached(style: string): MashAcidHistoryRow[] | null {
   }
 }
 
-function saveCached(style: string, rows: MashAcidHistoryRow[]) {
+function saveCached(style: string, currentBatch: string, rows: MashAcidHistoryRow[]) {
   try {
     window.localStorage.setItem(
-      cacheKey(style),
+      cacheKey(style, currentBatch),
       JSON.stringify({ savedAt: Date.now(), rows }),
     );
   } catch {
@@ -78,18 +80,34 @@ function saveCached(style: string, rows: MashAcidHistoryRow[]) {
 
 async function loadFirestoreAcidHistory(
   style: string,
+  currentBatch: string,
 ): Promise<MashAcidHistoryRow[]> {
-  const snapshot = await getDocs(
-    query(
-      collection(db, "brewAcidHistory"),
-      where("styleKey", "in", acidStyleAliases(style)),
+  const base = collection(db, "brewAcidHistory");
+  // Document IDs are canonical batchNumber-letter (four digit batch numbers).
+  // Firestore orders before limiting; the style's descending single-field
+  // index includes descending document ID, so no new composite index is needed.
+  const aliases = acidStyleAliases(style);
+  const upper = currentBatch + "-C";
+  try {
+    const snapshot = await getDocs(query(
+      base,
+      where("styleKey", "in", aliases),
+      where(documentId(), "<=", upper),
+      orderBy(documentId(), "desc"),
       limit(30),
-    ),
-  );
-  return snapshot.docs
-    .map((item) => item.data() as MashAcidHistoryRow & { sortKey?: number })
-    .sort((a, b) => Number(b.sortKey || 0) - Number(a.sortKey || 0))
-    .slice(0, 9);
+    ));
+    return snapshot.docs.map((item) => item.data() as MashAcidHistoryRow);
+  } catch (error) {
+    // Some existing Firestore projects may have disabled the relevant index.
+    // Use a bounded document-ID query (always indexed) and the normal legacy
+    // fallback rather than requiring a new index during the account transition.
+    if ((error as { code?: string }).code !== "failed-precondition") throw error;
+    const snapshot = await getDocs(query(base, where(documentId(), "<=", upper),
+      orderBy(documentId(), "desc"), limit(90)));
+    return snapshot.docs.map(item => item.data() as MashAcidHistoryRow & { styleKey?: string })
+      .filter(row => aliases.includes(String(row.styleKey ?? "").toLowerCase()));
+  }
+
 }
 
 async function persistLegacyRows(
@@ -102,9 +120,10 @@ async function persistLegacyRows(
       const batch = Number(String(row.batchNumber).replace("#", ""));
       const letterRank = { A: 1, B: 2, C: 3 }[row.brewLetter] || 0;
       return setDoc(
-        doc(db, "brewAcidHistory", `${row.batchNumber}-${row.brewLetter}`),
+        doc(db, "brewAcidHistory", `${batch}-${row.brewLetter}`),
         {
           ...row,
+          batchNumber: String(batch),
           styleKey,
           sortKey: Number.isFinite(batch) ? batch * 10 + letterRank : 0,
           source: "legacy-sheet",
@@ -115,6 +134,30 @@ async function persistLegacyRows(
   );
 }
 
+export function selectRecentAcidHistory(
+  rows: MashAcidHistoryRow[],
+  currentBatchNumber: string,
+  currentBrewLetter: "A" | "B" | "C",
+): MashAcidHistoryRow[] {
+  const current = Number(String(currentBatchNumber).replace("#", "").trim());
+  const seen = new Set<string>();
+  const batches = new Set<number>();
+  const batchOf = (row: MashAcidHistoryRow) => Number(String(row.batchNumber).replace("#", "").trim());
+  return [...rows].sort((a, b) => batchOf(b) - batchOf(a) || b.brewLetter.localeCompare(a.brewLetter))
+    .filter((row) => {
+      const batch = batchOf(row);
+      if (!Number.isFinite(batch) || batch <= 0 || batch > current ||
+        (batch === current && row.brewLetter >= currentBrewLetter)) return false;
+      if (![row.mashPh, row.acidMl, row.outToBoilPh, row.boilPh, row.boilAcidMl, row.outToFermentorPh]
+        .some((value) => String(value ?? "").trim() !== "" && Number.isFinite(Number(value)))) return false;
+      const id = `${batch}:${row.brewLetter}`;
+      if (seen.has(id) || (!batches.has(batch) && batches.size >= 3)) return false;
+      seen.add(id);
+      batches.add(batch);
+      return true;
+    });
+}
+
 export async function loadMashAcidHistoryPreview(
   style: string,
   currentBatchNumber: string,
@@ -122,57 +165,36 @@ export async function loadMashAcidHistoryPreview(
   forceRefresh = false,
 ): Promise<MashAcidHistoryRow[]> {
   const currentBatch = String(currentBatchNumber || "").replace("#", "").trim();
-  const withoutCurrentBrew = (rows: MashAcidHistoryRow[]) =>
-    rows.filter(
-      (row) =>
-        !(
-          String(row.batchNumber).replace("#", "").trim() === currentBatch &&
-          row.brewLetter === currentBrewLetter
-        ),
-    );
-
   if (!forceRefresh) {
-    const cached = loadCached(style);
-    if (cached) return withoutCurrentBrew(cached);
+    const cached = loadCached(style, currentBatch);
+    if (cached) return selectRecentAcidHistory(cached, currentBatch, currentBrewLetter);
   }
 
-  const firestoreRows = withoutCurrentBrew(
-    await loadFirestoreAcidHistory(style),
-  );
-
-  // Once the recent comparison set exists in Firestore, do not touch Drive.
-  // During the migration period only, fall back to legacy Sheets when the new
-  // workflow has not yet produced enough useful historical brews.
-  if (firestoreRows.length >= 3) {
-    const rows = firestoreRows.slice(0, 9);
-    saveCached(style, rows);
-    return rows;
+  const firestoreRows = await loadFirestoreAcidHistory(style, currentBatch);
+  const selected = selectRecentAcidHistory(firestoreRows, currentBatch, currentBrewLetter);
+  const distinct = new Set(selected.map(row => Number(String(row.batchNumber).replace("#", ""))));
+  const newest = Math.max(0, ...distinct);
+  let rows = firestoreRows;
+  // Recover missing/old history using the EXISTING sheet endpoint only when
+  // the compact history is sparse or suspiciously old, or on explicit refresh.
+  if (forceRefresh || distinct.size < 3 || Number(currentBatch) - newest > 20) {
+    try {
+      const legacyRows = (await serverLoadBrewAcidHistory(style, currentBatchNumber)) as MashAcidHistoryRow[];
+      const rowKey = (row: MashAcidHistoryRow) => `${Number(String(row.batchNumber).replace("#", ""))}:${row.brewLetter}`;
+      const known = new Set(firestoreRows.map(rowKey));
+      const missing = legacyRows.filter(row => !known.has(rowKey(row)));
+      rows = [...firestoreRows, ...missing];
+      if (missing.length && !window.location.hostname.includes("--pr")) {
+        void persistLegacyRows(style, missing).catch(error =>
+          console.warn("Failed caching legacy acid history in Firestore", error));
+      }
+    } catch (error) {
+      if (!selected.length) throw error;
+      console.warn("Could not refresh acid history from Sheets", error);
+      return selected;
+    }
   }
-
-  const legacyRows = withoutCurrentBrew(
-    (await serverLoadBrewAcidHistory(
-      style,
-      currentBatchNumber,
-    )) as MashAcidHistoryRow[],
-  );
-
-  // Migration path: a legacy Sheet is paid for only once. After a successful
-  // fallback, persist its compact comparison rows so future opens are a single
-  // indexed Firestore query.
-  if (legacyRows.length) {
-    void persistLegacyRows(style, legacyRows).catch((error) =>
-      console.warn("Failed caching legacy acid history in Firestore", error),
-    );
-  }
-
-  const seen = new Set<string>();
-  const merged = [...firestoreRows, ...legacyRows].filter((row) => {
-    const key = `${row.batchNumber}:${row.brewLetter}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  }).slice(0, 9);
-
-  saveCached(style, merged);
-  return merged;
+  // Cache unfiltered rows, not a subset with a specific active block removed.
+  saveCached(style, currentBatch, rows);
+  return selectRecentAcidHistory(rows, currentBatch, currentBrewLetter);
 }

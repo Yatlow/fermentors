@@ -4296,7 +4296,7 @@ export default function BrewFormStepper({
     }
   }
 
-  async function openAcidHistory(mode: "mash" | "boil") {
+  async function openAcidHistory(mode: "mash" | "boil", forceRefresh = false) {
     setAcidHistoryMode(mode);
     setAcidHistoryLoading(true);
     setAcidHistoryError("");
@@ -4308,6 +4308,7 @@ export default function BrewFormStepper({
         run.style,
         run.batchNumber,
         currentBrewLetter,
+        forceRefresh,
       );
       setAcidHistory(rows);
     } catch (error) {
@@ -5908,6 +5909,7 @@ export default function BrewFormStepper({
                   · {run.style}
                 </h2>
                 <p>3 אצוות אחרונות · עד 9 בישולים</p>
+                <button type="button" disabled={acidHistoryLoading} onClick={() => void openAcidHistory(acidHistoryMode, true)}>רענן היסטוריה</button>
               </div>
               <button
                 type="button"

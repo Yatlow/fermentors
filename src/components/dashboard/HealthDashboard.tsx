@@ -61,6 +61,7 @@ import {
 import BeerCelebration from "../../COMPONENTS/BeerCelebration";
 import { RobotVacuum } from "./QuickTankReportBox";
 import "./HealthDashboard.css";
+import CellarActionHistory from "./CellarActionHistory";
 
 type Severity = "critical" | "warning" | "info";
 
@@ -260,6 +261,11 @@ export default function HealthDashboard({ brews, specs, recommendationsOnly = fa
         [ignoredRecommendations, calendarDay]
     );
     const [ignoreSavingId, setIgnoreSavingId] = useState<string | null>(null);
+    const [actionError, setActionError] = useState("");
+    const [historyDate, setHistoryDate] = useState("");
+    const oldestHistoryDate = new Date(calendarDay + "T12:00:00");
+    oldestHistoryDate.setDate(oldestHistoryDate.getDate() - 30);
+    const historyMin = localDateKey(oldestHistoryDate);
     // Per-day, per-session operator opt-in. This is not a Firestore manual
     // ignore and never changes the underlying weekend recommendation rule.
     const [restoredAutoIds, setRestoredAutoIds] = useState<Set<string>>(() => {
@@ -803,7 +809,7 @@ export default function HealthDashboard({ brews, specs, recommendationsOnly = fa
                                     // decision. Legacy documents may not have source: "user".
                                     userDecision: true,
                                     scheduledNote: row.note,
-                                    reason: conflict || `החלטת סלרינג: ${decisionNote || `יש לבצע ${scheduledActionLabel(row.actionType)}`}`,
+                                    reason: conflict || `החלטת סלרינג${row.dueDate < today ? " (טרם בוצעה)" : ""}: ${decisionNote || `יש לבצע ${scheduledActionLabel(row.actionType)}`}`,
                                 };
                             }),
                         ].forEach((recommendation) => {
@@ -1245,7 +1251,9 @@ export default function HealthDashboard({ brews, specs, recommendationsOnly = fa
     }), [analysis.alerts]);
 
     const ignoredForDisplay = useMemo(() => [
-        ...ignoredRecommendationsForCalendarDay.map((row) => {
+        ...ignoredRecommendationsForCalendarDay.filter(row =>
+            !completedScheduledForCalendarDay.some(completed => `scheduled-${completed.id}` === row.recommendationKey)
+        ).map((row) => {
             // Older manually ignored scheduled actions stored only a generic
             // label. Recover the exact decision type from the active schedule,
             // without modifying the ignored record or its restore identity.
@@ -1261,7 +1269,7 @@ export default function HealthDashboard({ brews, specs, recommendationsOnly = fa
             };
         }),
         ...(analysis.analyzedDay === calendarDay ? analysis.autoIgnored : []),
-    ], [ignoredRecommendationsForCalendarDay, analysis.autoIgnored, analysis.analyzedDay, scheduledRecommendations, calendarDay]);
+    ], [ignoredRecommendationsForCalendarDay, analysis.autoIgnored, analysis.analyzedDay, scheduledRecommendations, calendarDay, completedScheduledForCalendarDay]);
 
     const groupedDailyActions = useMemo(() => {
         const grouped = new Map<string, { tankNumber: string; titles: string[]; detail?: string }>();
@@ -1295,6 +1303,21 @@ export default function HealthDashboard({ brews, specs, recommendationsOnly = fa
 
     const attentionCount = counts.critical + counts.warning + counts.info;
     const completedTankCount = analysis.completeMeasurementTankNumbers.length;
+
+    async function completeFreeform(recommendationKey: string, savingId: string) {
+        const row = scheduledRecommendations.find(item => `scheduled-${item.id}` === recommendationKey);
+        if (!row || row.actionType !== "other" || row.dueDate > calendarDay) return;
+        setActionError("");
+        setIgnoreSavingId(savingId);
+        try {
+            await setScheduledCellarRecommendationStatus(row.id, "completed");
+        } catch (error) {
+            console.error("Failed completing free-form cellar action:", error);
+            setActionError("סימון הביצוע נכשל. נסה שוב.");
+        } finally {
+            setIgnoreSavingId(null);
+        }
+    }
 
     async function ignoreAlert(alert: HealthAlert) {
         if (!alert.dismissible || !alert.tankNumber || !alert.batchNumber || !alert.recommendationKey) return;
@@ -1440,7 +1463,21 @@ export default function HealthDashboard({ brews, specs, recommendationsOnly = fa
 
             {expanded && (
                 <div className="health-dashboard-details">
-                    {analysis.analyzedDay === calendarDay && analysis.completedActions.length > 0 && (
+                    {!recommendationsOnly && <section className="health-completed-actions" aria-label="היסטוריית פעולות סלרינג">
+                        <label style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+                            <strong>פעולות שבוצעו</strong>
+                            <input type="date" aria-label="תאריך פעולות שבוצעו" min={historyMin} max={calendarDay}
+                                value={historyDate || calendarDay} onChange={event => {
+                                    const value = event.target.value;
+                                    if (!value || value === calendarDay) setHistoryDate("");
+                                    else if (value >= historyMin && value < calendarDay) setHistoryDate(value);
+                                }} />
+                            {historyDate && <button type="button" className="health-restore-button" onClick={() => setHistoryDate("")}>היום</button>}
+                        </label>
+                        {historyDate && <CellarActionHistory key={historyDate} day={historyDate} brews={brews} />}
+                    </section>}
+                    {actionError && <div role="alert">{actionError}</div>}
+                    {!historyDate && analysis.analyzedDay === calendarDay && analysis.completedActions.length > 0 && (
                         <section className="health-completed-actions" aria-label="פעולות שבוצעו היום">
                             <strong>בוצע היום</strong>
                             <div className="health-completed-actions-list">
@@ -1472,6 +1509,11 @@ export default function HealthDashboard({ brews, specs, recommendationsOnly = fa
                                             </span>
                                             {row.autoReason && <small>{row.autoReason}</small>}
                                         </span>
+                                        {"actionType" in row && row.actionType === "other" && !row.autoReason && (
+                                            <button type="button" className="health-quick-report-button"
+                                                disabled={ignoreSavingId === row.id}
+                                                onClick={() => void completeFreeform(row.recommendationKey, row.id)}>✓ בוצע</button>
+                                        )}
                                         <button
                                             type="button"
                                             className="health-restore-button"
@@ -1623,6 +1665,11 @@ export default function HealthDashboard({ brews, specs, recommendationsOnly = fa
                                         ? (alert.pressureSuggestion === "lower" ? "דווח הורדת לחץ" : "דווח העלאת לחץ")
                                         : ui.label}</button> : null;
                                 })()}
+                                {alert.scheduledActionType === "other" && alert.recommendationKey?.startsWith("scheduled-") && (
+                                    <button type="button" className="health-quick-report-button"
+                                        disabled={ignoreSavingId === alert.id}
+                                        onClick={() => void completeFreeform(alert.recommendationKey!, alert.id)}>✓ בוצע</button>
+                                )}
                                 {alert.dismissible && (
                                     <button
                                         type="button"

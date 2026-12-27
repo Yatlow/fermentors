@@ -77,6 +77,9 @@ export default function DailyPressureAndTemp({
 
   return (
     <div className="write-messurmant">
+      <div dir="rtl" style={{ display: "flex", justifyContent: "flex-start", margin: "8px 0" }}>
+        <a className="status-filter-button" href={`${import.meta.env.BASE_URL}weekly-cellar-sheet.html`} target="_blank" rel="noopener noreferrer">הדפסת טבלת לחץ וטמפרטורה ריקה</a>
+      </div>
       <div className="measurement-grid">
         {brews
           .filter((fv) => Number(fv.tankNumber) !== 1)

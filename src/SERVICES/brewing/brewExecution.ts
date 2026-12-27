@@ -333,7 +333,7 @@ export async function saveBrewAcidHistoryToFirestore(
   const clean = cleanBatchNumber(execution.batchNumber);
   const batch = Number(clean);
   if (!clean || !Number.isFinite(batch)) return;
-  const styleKey = String(style || "").trim().toLowerCase();
+  const styleKey = String(style || "").trim().toLowerCase().replace(/\s+(משולש|כפול|בודד)$/, "");
   if (!styleKey) return;
 
   await Promise.all(
