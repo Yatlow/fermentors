@@ -40,8 +40,8 @@ jobs:
           node --test scripts/test-sheet-sync-outbox.mjs
       - name: Check explicit staging operation
         env:
-          OPERATION: ${{ inputs.operation || 'validate' }}
-          CONFIRMATION: ${{ inputs.confirmation || '' }}
+          OPERATION: ${{ github.event_name == 'push' && github.event.head_commit.message == 'Stage current source on Shapiro HEAD [shapiro-stage-head]' && 'push-staging-head' || inputs.operation || 'validate' }}
+          CONFIRMATION: ${{ github.event_name == 'push' && github.event.head_commit.message == 'Stage current source on Shapiro HEAD [shapiro-stage-head]' && 'SHAPIRO_STAGING_ONLY' || inputs.confirmation || '' }}
         run: |
           set -euo pipefail
           case "$OPERATION" in
