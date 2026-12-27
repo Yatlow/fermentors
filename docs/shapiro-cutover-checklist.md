@@ -52,10 +52,17 @@ Rollback is **not** simply switching URLs: first quiesce the new writers, invent
 - Single test submissions' reference IDs, receipts and destination (redact contact details).
 - Post-cutover monitoring results and explicit go/no-go approval.
 
+## Verified staging milestones as of 2026-12-27
+
+- GitHub Actions isolated staging identity, source validation and tests passed.
+- Tested source was synchronized to both new Apps Script HEAD projects (37 main files, 2 listener files), using the designated brewery account; see GitHub Actions run 52154198886.
+- **Both new versioned Web Apps were explicitly published as version 2**, and the exact expected new deployment IDs were validated; see GitHub Actions run 52154496441.
+- This is source/deployment readiness only, NOT live traffic, isolated integration test, queue/ScriptProperties reconciliation, or trigger ownership readiness.
+
 ## Outstanding blockers as of 2026-12-27
 
 - No verified isolated write-test environment or successful end-to-end write-test suite.
-- Staging HEAD sync does not constitute versioned Web App staging deploy.
+- New versioned Web Apps (@2) are deployed but have not passed an isolated, end-to-end write/read smoke test.
 - Required project-scoped ScriptProperties and listener trigger map have not been fully reconciled.
 - Old/new trigger ownership handoff has not been performed and should not occur before approval.
 - Production frontend and quality Cloud Function are intentionally unchanged.
