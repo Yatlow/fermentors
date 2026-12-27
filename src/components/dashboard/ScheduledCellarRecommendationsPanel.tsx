@@ -66,7 +66,6 @@ export default function ScheduledCellarRecommendationsPanel({
 
   const existing = useMemo(
     () => scheduledForTank(rows, tankNumber, batchNumber).filter((row) =>
-      row.actionType !== "pressureChange" ||
       !scheduledRecommendationCompletionDate(row, measurements)
     ),
     [rows, tankNumber, batchNumber, measurements],
@@ -75,7 +74,7 @@ export default function ScheduledCellarRecommendationsPanel({
   const today = todayDateKey();
   const selectedDateError = scheduledDateValidationError(dueDate, today);
   const hasTodayPressureDecision = existing.some(
-    (row) => row.actionType === "pressureChange" && row.dueDate === today
+    (row) => row.actionType === "pressureChange" && row.dueDate <= today
   );
 
   const futureItems = useMemo(() => {

@@ -269,7 +269,7 @@ export default function Dashboard({
                 })}
             </div>
 
-            {filteredBrews.length === 0 && (
+            {displayBrews.length === 0 && (
                 <div className="no-tanks">
                     <p>אין מיכלים העונים על הסינון שנבחר</p>
                 </div>

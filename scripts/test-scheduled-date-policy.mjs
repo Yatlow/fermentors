@@ -66,9 +66,9 @@ test("UI rejects old dates, prevents save, and shows a clear validation message"
   assert.match(panel, /setDueDate\(todayDateKey\(\)\)/);
 });
 
-test("legacy historical recommendations remain stored and today's due logic unchanged", () => {
+test("legacy historical recommendations remain stored and overdue instructions remain actionable", () => {
   const service = read("../src/SERVICES/cellering/scheduledCellarRecommendations.ts");
-  assert.match(service, /\.filter\(\(row\) => row\.dueDate === today\)/);
+  assert.match(service, /\.filter\(\(row\) => row\.dueDate <= today\)/);
   assert.match(service, /row\.status === "active"/);
   assert.doesNotMatch(service, /deleteDoc\(/);
   const panel = read("../src/components/dashboard/ScheduledCellarRecommendationsPanel.tsx");

@@ -203,13 +203,19 @@ export function scheduledPressureDecisionEvidence(
   const latest = events[events.length - 1];
   const strict = row.createdByIsCellarManager === true;
   const target = row.targetPressure;
-  const matches = !strict || (typeof target === "number" && Number.isFinite(target) &&
-    Math.abs(latest.pressure - target) < 0.000001);
+  const matches = (pressure: number) => !strict ||
+    (typeof target === "number" && Number.isFinite(target) && Math.abs(pressure - target) < 0.000001);
+  // The final report of each day settles that day's instruction. Once a prior
+  // day ended at the requested target, later independent pressure adjustments
+  // must not reopen the old instruction now that overdue rows remain visible.
+  const dailyFinal = new Map<string, typeof latest>();
+  for (const event of events) dailyFinal.set(event.dateKey, event);
+  const fulfilled = [...dailyFinal.values()].find(event => matches(event.pressure));
   return {
-    completionDate: matches ? latest.dateKey : null,
+    completionDate: fulfilled?.dateKey ?? null,
     latestPressure: latest.pressure,
     hasPressureChange: true,
-    mismatched: strict && !matches,
+    mismatched: strict && !fulfilled,
   };
 }
 
@@ -474,9 +480,8 @@ export function dueScheduledForTank(
   batchNumber: string | number | null | undefined,
   today = todayDateKey(),
 ): DueScheduledCellarRecommendation[] {
-  // Scheduled cellar work is date-specific, not an overdue task queue.
-  // Showing older/future rows in today's recommendation modal makes the first
-  // post-measurement load surface actions that were not scheduled for today.
+  // User instructions remain due until fulfilled or explicitly cancelled.
+  // Daily ignores live in the separate date-scoped ignored collection.
   return scheduledForTank(rows, tankNumber, batchNumber)
-    .filter((row) => row.dueDate === today) as DueScheduledCellarRecommendation[];
+    .filter((row) => row.dueDate <= today) as DueScheduledCellarRecommendation[];
 }

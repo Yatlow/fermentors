@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="he">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>טבלת טמפרטורות ולחצים שבועית</title>
+<style>
+* { box-sizing: border-box; }
+body { font-family: Arial, sans-serif; margin: 0; background: #f3f4f5; color: #111; }
+.controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 16px; background: white; border-bottom: 1px solid #ddd; }
+.controls input, .controls button { font: inherit; padding: 7px 10px; }
+.controls button { cursor: pointer; }
+.sheet-scroll { overflow-x: auto; padding: 12px; }
+.sheet { background: white; width: 277mm; margin: auto; padding: 0; }
+table { width: 100%; table-layout: fixed; border-collapse: collapse; direction: ltr; font-size: 10pt; }
+th, td { border: 0.25mm solid #222; text-align: center; font-weight: normal; padding: 0; }
+thead th { height: 6mm; }
+thead th.date { height: 7mm; font-size: 11pt; }
+th.tank { width: 15mm; }
+th.batch { width: 19mm; }
+.day-end { border-right-width: 0.5mm; }
+.reading td { height: 5.3mm; }
+.actions td { height: 2.7mm; }
+.reading th, .reading td.batch-cell { border-bottom-width: 0.5mm; }
+.actions td { border-bottom-width: 0.5mm; }
+.legend { width: 44mm; margin: 2mm 0 0 auto; font-size: 9pt; }
+.legend td { height: 5mm; }
+@page { size: A4 landscape; margin: 9mm; }
+@media print {
+  body { background: white; margin: 0; }
+  .controls { display: none !important; }
+  .sheet-scroll { overflow: visible; padding: 0; }
+  .sheet { width: 100%; margin: 0; }
+  table { break-inside: avoid; }
+}
+</style>
+</head>
+<body>
+<div class="controls" dir="rtl">
+  <strong>טופס שבועי ריק למילוי ידני</strong>
+  <label>תאריך התחלה <input id="start" type="date"></label>
+  <label><input type="checkbox" id="blank" checked> השאר שדות תאריך ריקים</label>
+  <button type="button" id="print">הדפסה / שמירה כ-PDF</button>
+</div>
+<div class="sheet-scroll">
+  <main class="sheet">
+    <table aria-label="טבלת טמפרטורות ולחצים למילוי ידני">
+      <thead id="heading"></thead>
+      <tbody id="tanks"></tbody>
+    </table>
+    <table class="legend" aria-label="מקרא פעולות"><tbody><tr><td>שמרים</td><td>גיזוז</td><td>DH</td><td>לחץ</td></tr></tbody></table>
+  </main>
+</div>
+<script>
+const start = document.getElementById("start");
+const blank = document.getElementById("blank");
+const heading = document.getElementById("heading");
+const tanks = document.getElementById("tanks");
+const dateKey = date => [date.getFullYear(), String(date.getMonth()+1).padStart(2,"0"), String(date.getDate()).padStart(2,"0")].join("-");
+const sunday = new Date();
+sunday.setDate(sunday.getDate() - sunday.getDay());
+start.value = dateKey(sunday);
+function dates() {
+    const date = new Date(start.value + "T12:00:00");
+    return Array.from({length: 7}, (_, i) => {
+        const day = new Date(date);
+        day.setDate(day.getDate() + i);
+        return blank.checked || !Number.isFinite(day.getTime()) ? "" : day.toLocaleDateString("en-GB");
+    });
+}
+function renderHeading() {
+    heading.innerHTML = '<tr><th colspan="2">תאריך</th>' +
+      dates().map(d => '<th class="date day-end" colspan="4">' + d + '</th>').join("") +
+      '</tr><tr><th class="tank">מספר מיכל</th><th class="batch">מספר בישול</th>' +
+      Array.from({length:7}, () => '<th colspan="2">bar</th><th class="day-end" colspan="2">°C</th>').join("") + '</tr>';
+}
+tanks.innerHTML = Array.from({length:18}, (_, i) =>
+    '<tr class="reading"><th rowspan="2" scope="row">' + (i+2) + '</th><td class="batch-cell" rowspan="2"></td>' +
+    Array.from({length:7}, () => '<td colspan="2"></td><td colspan="2" class="day-end"></td>').join("") +
+    '</tr><tr class="actions">' + Array.from({length:7}, () => '<td></td><td></td><td></td><td class="day-end"></td>').join("") + '</tr>'
+).join("");
+start.addEventListener("change", () => { blank.checked = false; renderHeading(); });
+blank.addEventListener("change", renderHeading);
+document.getElementById("print").addEventListener("click", () => window.print());
+renderHeading();
+</script>
+</body>
+</html>
