@@ -75,6 +75,10 @@ test("blank print form renders exactly 18 tanks and seven paired measurement/ope
     assert.match(elements.tanks.innerHTML, /scope="row">2<\/th>/);
     assert.match(elements.tanks.innerHTML, /scope="row">19<\/th>/);
     assert.match(html, /size: A4 landscape/);
+    const app = read("../src/App.tsx");
+    const toolsNavigation = app.split('{selectedView === "ניהול" && <div className="status-filter">')[1].split('</div>}')[0];
+    assert.match(toolsNavigation, /weekly-cellar-sheet\.html/);
+    assert.doesNotMatch(read("../src/components/cellering/DailyPressureAndTemp.tsx"), /weekly-cellar-sheet\.html/);
 });
 
 test("history and manual completion remain separate from today's KPI analysis", () => {
