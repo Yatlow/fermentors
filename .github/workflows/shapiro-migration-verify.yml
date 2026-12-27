@@ -1,0 +1,92 @@
+name: Verify Shapiro Apps Script migration (read only)
+
+on:
+  push:
+    branches: [migration/shapiro-ci-prep]
+    paths:
+      - ".github/workflows/shapiro-migration-verify.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: shapiro-apps-script-migration-check
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    # Never run against production or fork branches.
+    if: github.repository == 'Yatlow/fermentors' && github.ref == 'refs/heads/migration/shapiro-ci-prep'
+    runs-on: ubuntu-latest
+    environment: shapiro-staging
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install pinned clasp
+        run: npm install --global @google/clasp@3.4.1
+
+      - name: Verify new account and both new deployments (no push or deploy)
+        shell: bash
+        env:
+          CLASPRC_SHAPIRO_JSON: ${{ secrets.CLASPRC_SHAPIRO_JSON }}
+          EXPECTED_EMAIL: app@shapirobeer.co.il
+        run: |
+          set -euo pipefail
+          if [ -z "${CLASPRC_SHAPIRO_JSON:-}" ]; then
+            echo "::error::Missing shapiro-staging environment secret CLASPRC_SHAPIRO_JSON. Provision it privately, then rerun this job."
+            exit 1
+          fi
+          umask 077
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          auth="$work/.clasprc.json"
+          printf '%s' "$CLASPRC_SHAPIRO_JSON" > "$auth"
+          unset CLASPRC_SHAPIRO_JSON
+          chmod 600 "$auth"
+
+          clasp --auth "$auth" --json show-authorized-user > "$work/user.json"
+          node - "$work/user.json" "$EXPECTED_EMAIL" <<'NODE'
+          const fs = require('node:fs');
+          const user = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+          if (!user.loggedIn || String(user.email || '').toLowerCase() !== process.argv[3]) {
+            throw new Error('Clasp is not authenticated as the expected Shapiro account');
+          }
+          console.log('Authenticated as the Shapiro account.');
+          NODE
+
+          verify_project() {
+            local label="$1" project_id="$2" deployment_id="$3" expected_function="$4"
+            local folder="$work/$label"
+            mkdir "$folder"
+            printf '{"scriptId":"%s","rootDir":"."}\n' "$project_id" > "$folder/.clasp.json"
+            (
+              cd "$folder"
+              clasp --auth "$auth" --json list-deployments "$project_id" > deployments.json
+              node - deployments.json "$deployment_id" <<'NODE'
+          const fs = require('node:fs');
+          const deployments = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+          if (!deployments.some(d => d.deploymentId === process.argv[3] && Number(d.versionNumber) > 0)) {
+            throw new Error('Expected versioned staging deployment not found');
+          }
+          NODE
+              clasp --auth "$auth" pull >/dev/null
+              test -f appsscript.json
+              grep -R -q --include='*.js' --include='*.gs' "function $expected_function(" .
+            )
+            echo "$label: expected source and versioned deployment verified."
+          }
+
+          verify_project main \
+            1gMoMFhhvszpAuFYJw_rDP2UOpqbGBYXvt6GngHOFEe9Va_L_j139GIaV \
+            AKfycbyc2K7EPOKcEI4uY9-luD__ZcKuotuz2LfoUUUhcbAWtolHUI3qe45JtbI7hCUDoY8aTQ \
+            syncAllFermentors
+
+          verify_project listener \
+            17Wpcc-MkSoiZ3Y2NFg3R-3RDib2mDK6lxuAsEovLxROxFb_O4WKI96BH \
+            AKfycbxdldUogDSqjUM_Ojg-lEw_7sYOh2ofhQe7VbOdYb7869WffTpTWGo3hBtCjpgZcN6d \
+            setupCellarListenerService
+
+          echo 'Read-only verification complete. No Apps Script project was changed.'
