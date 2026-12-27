@@ -1,4 +1,5 @@
 name: Publish Shapiro Web Apps (staging only)
+# One-off approved staging publication. No production service points here.
 on:
   push:
     branches: [migration/shapiro-ci-prep]
