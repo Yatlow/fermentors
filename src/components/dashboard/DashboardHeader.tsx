@@ -1,3 +1,4 @@
+import type { TankQualityFilter } from "../../SERVICES/dashboard/tankQualityFilter";
 import { ArrowDown, ArrowUp, Funnel, ArrowDownWideNarrow } from "lucide-react";
 import type {
     Dispatch,
@@ -16,6 +17,8 @@ export type DashboardProps = {
     statuses: string[];
 
     recommendationCount: number;
+    tankQualityFilter: TankQualityFilter;
+    setTankQualityFilter: Dispatch<SetStateAction<TankQualityFilter>>;
     onlyWithCellarRecommendations: boolean;
     setOnlyWithCellarRecommendations: Dispatch<SetStateAction<boolean>>;
     sortByAge: "tank" | "oldest" | "newest" | "packagingSoon" | "packagingLater";
@@ -33,6 +36,8 @@ export default function DashboardHeader({
     sortByAge,
     onlyWithCellarRecommendations,
     recommendationCount,
+    tankQualityFilter,
+    setTankQualityFilter,
     setOnlyWithCellarRecommendations,
     setSortByAge
 }: DashboardProps) {
@@ -140,12 +145,19 @@ export default function DashboardHeader({
             <div className="dashboard-cellar-filter">
                 <button type="button" className={`status-filter-button ${onlyWithCellarRecommendations ? "active" : ""}`}
                     aria-pressed={onlyWithCellarRecommendations}
-                    onClick={() => setOnlyWithCellarRecommendations((value) => !value)}>
+                    onClick={() => { setTankQualityFilter("all"); setOnlyWithCellarRecommendations((value) => !value); }}>
                     מיכלים עם המלצות סלרינג <span className="status-filter-count">{recommendationCount}</span>
                 </button>
+                <select aria-label="סינון חריגות מדידה" className="status-filter-button" value={tankQualityFilter}
+                    onChange={(event) => { setOnlyWithCellarRecommendations(false); setTankQualityFilter(event.target.value as TankQualityFilter); }}>
+                    <option value="all">חריגות מדידה: הכל</option>
+                    <option value="either">גיזוז או לחץ לא תקינים</option>
+                    <option value="carb">גיזוז לא תקין (מיכלים קרים)</option>
+                    <option value="pressure">לחץ לא תקין (בתסיסה)</option>
+                </select>
             </div>
             <span className="dashboard-filter-results" aria-live="polite">מוצגים {filteredTankCount} מתוך {totalTanks} מיכלים</span>
-            {(onlyWithCellarRecommendations || !selectedStatuses.includes("הכל")) && <button type="button" className="dashboard-clear-filters" onClick={() => { setSelectedStatuses(["הכל"]); setOnlyWithCellarRecommendations(false); }}>× איפוס</button>}
+            {(onlyWithCellarRecommendations || tankQualityFilter !== "all" || !selectedStatuses.includes("הכל")) && <button type="button" className="dashboard-clear-filters" onClick={() => { setSelectedStatuses(["הכל"]); setOnlyWithCellarRecommendations(false); setTankQualityFilter("all"); }}>× איפוס</button>}
             </div>
             <div className="sort-filter" style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
                 <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}> <ArrowDownWideNarrow size={16} aria-hidden="true" /> מיין לפי:</span>

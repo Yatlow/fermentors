@@ -319,8 +319,7 @@ export default function FermentorInfoBox({
         tank.tankNumber,
         tank.batchNumber,
     ).filter((row) => {
-        if (row.actionType === "pressureChange" &&
-            scheduledRecommendationCompletionDate(row, measurements)) return false;
+        if (scheduledRecommendationCompletionDate(row, measurements)) return false;
         if (row.actionType === "carbTest") return !naturalCarbRecommendation;
         if (row.actionType === "yeastDrop") return !naturalYeastRecommendation;
         // Cooling and free-form work should never be hidden by yeast advice.

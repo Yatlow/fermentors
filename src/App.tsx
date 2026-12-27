@@ -1,3 +1,4 @@
+import { matchesTankQuality, type TankQualityFilter } from "./SERVICES/dashboard/tankQualityFilter";
 import { LayoutDashboard, TestTubes, FileChartLine, PocketKnife, Map as MapIcon, Beer, CalendarCog, Menu, ChevronDown, Search, UserRound, ArrowLeftRight } from "lucide-react";
 import { observeMeasurementRevisions, stopMeasurementRevisionTracking, subscribeSharedPendingCellarMeasurements } from "./SERVICES/getAndPost/gettAllDataByBatch";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, useCallback } from "react";
@@ -399,6 +400,7 @@ function App() {
     const [specs, setSpecs] = useState<SpecChart | null>(null);
     const [zoneCounts, setZoneCounts] = useState<ZoneCounts | null>(null);
     const [onlyWithCellarRecommendations, setOnlyWithCellarRecommendations] = useState(false);
+    const [tankQualityFilter, setTankQualityFilter] = useState<TankQualityFilter>("all");
     const [recommendedTankNumbers, setRecommendedTankNumbers] = useState<string[]>([]);
     const [sortByAge, setSortByAge] = useState<"tank" | "oldest" | "newest" | "packagingSoon" | "packagingLater">("tank");
 
@@ -626,12 +628,12 @@ function App() {
     }, [brews]);
 
     const filteredBrews = useMemo<Fermentor[]>(() => brews.filter((tank) => {
-        if (Number(tank.tankNumber) === 1) return selectedStatuses.includes("הכל") && selectedStyles.includes("הכל");
+        if (Number(tank.tankNumber) === 1) return tankQualityFilter === "all" && selectedStatuses.includes("הכל") && selectedStyles.includes("הכל");
         const matchesStatus = selectedStatuses.includes("הכל") || (tank.stage?.name !== undefined && selectedStatuses.includes(tank.stage.name));
         const style = String(tank.beerStyle ?? "").trim();
         const matchesStyle = selectedStyles.includes("הכל") || selectedStyles.includes(style);
-        return matchesStatus && matchesStyle;
-    }), [brews, selectedStatuses, selectedStyles]);
+        return matchesStatus && matchesStyle && matchesTankQuality(tank, specs, tankQualityFilter);
+    }), [brews, selectedStatuses, selectedStyles, specs, tankQualityFilter]);
 
     const totalTanks = brews.filter((tank) => Number(tank.tankNumber) !== 1).length;
     const filteredTankCount = filteredBrews.filter((tank) => Number(tank.tankNumber) !== 1 && (!onlyWithCellarRecommendations || recommendedTankNumbers.includes(String(tank.tankNumber)))).length;
@@ -709,7 +711,7 @@ function App() {
                                 </div>
                             </details>
                     </div>
-                    {selectedView === "דאשבורד" && <div className="dashboard-filter-toolbar"><div className="tank-search-shell"><button type="button" className="tank-search-toggle" aria-label="חיפוש מיכל או אצווה" aria-expanded={tankSearchOpen} onClick={() => { setTankSearchOpen(v => !v); setMobileMoreOpen(false); }}><Search size={20} aria-hidden="true"/></button>{tankSearchOpen && <div className="tank-search-panel"><input autoFocus type="search" value={tankSearchQuery} onChange={e => setTankSearchQuery(e.target.value)} placeholder="מספר מיכל או אצווה" aria-label="חיפוש מיכל או אצווה"/><button type="button" onClick={() => { setTankSearchOpen(false); setTankSearchQuery(""); }} aria-label="סגור חיפוש">×</button>{tankSearchQuery.trim() && <div className="tank-search-results">{brews.filter(t => String(t.tankNumber).includes(tankSearchQuery.trim()) || String(t.batchNumber ?? "").includes(tankSearchQuery.trim())).slice(0,12).map(t => <button type="button" key={t.id} onClick={() => { setSelectedStatuses(["הכל"]); setSelectedStyles(["הכל"]); setOnlyWithCellarRecommendations(false); setTankSearchOpen(false); setTankSearchQuery(""); window.setTimeout(() => { const slot = document.querySelector<HTMLElement>(`[data-tank-number="${t.tankNumber}"]`); slot?.scrollIntoView({behavior:"smooth",block:"center"}); slot?.classList.add("tank-search-highlight"); if (slot) window.setTimeout(() => slot.classList.remove("tank-search-highlight"), 3000); }, 120); }}>מיכל {t.tankNumber} · אצווה {t.batchNumber || "—"}</button>)}</div>}</div>}</div><DashboardHeader statusCounts={statusCounts} setSelectedStatuses={setSelectedStatuses} selectedStatuses={selectedStatuses} totalTanks={totalTanks} statuses={statuses} sortByAge={sortByAge} setSortByAge={setSortByAge} onlyWithCellarRecommendations={onlyWithCellarRecommendations} setOnlyWithCellarRecommendations={setOnlyWithCellarRecommendations} recommendationCount={new Set(recommendedTankNumbers).size} filteredTankCount={filteredTankCount} /></div>}
+                    {selectedView === "דאשבורד" && <div className="dashboard-filter-toolbar"><div className="tank-search-shell"><button type="button" className="tank-search-toggle" aria-label="חיפוש מיכל או אצווה" aria-expanded={tankSearchOpen} onClick={() => { setTankSearchOpen(v => !v); setMobileMoreOpen(false); }}><Search size={20} aria-hidden="true"/></button>{tankSearchOpen && <div className="tank-search-panel"><input autoFocus type="search" value={tankSearchQuery} onChange={e => setTankSearchQuery(e.target.value)} placeholder="מספר מיכל או אצווה" aria-label="חיפוש מיכל או אצווה"/><button type="button" onClick={() => { setTankSearchOpen(false); setTankSearchQuery(""); }} aria-label="סגור חיפוש">×</button>{tankSearchQuery.trim() && <div className="tank-search-results">{brews.filter(t => String(t.tankNumber).includes(tankSearchQuery.trim()) || String(t.batchNumber ?? "").includes(tankSearchQuery.trim())).slice(0,12).map(t => <button type="button" key={t.id} onClick={() => { setSelectedStatuses(["הכל"]); setSelectedStyles(["הכל"]); setOnlyWithCellarRecommendations(false); setTankQualityFilter("all"); setTankSearchOpen(false); setTankSearchQuery(""); window.setTimeout(() => { const slot = document.querySelector<HTMLElement>(`[data-tank-number="${t.tankNumber}"]`); slot?.scrollIntoView({behavior:"smooth",block:"center"}); slot?.classList.add("tank-search-highlight"); if (slot) window.setTimeout(() => slot.classList.remove("tank-search-highlight"), 3000); }, 120); }}>מיכל {t.tankNumber} · אצווה {t.batchNumber || "—"}</button>)}</div>}</div>}</div><DashboardHeader statusCounts={statusCounts} setSelectedStatuses={setSelectedStatuses} selectedStatuses={selectedStatuses} totalTanks={totalTanks} statuses={statuses} sortByAge={sortByAge} setSortByAge={setSortByAge} onlyWithCellarRecommendations={onlyWithCellarRecommendations} setOnlyWithCellarRecommendations={setOnlyWithCellarRecommendations} recommendationCount={new Set(recommendedTankNumbers).size} tankQualityFilter={tankQualityFilter} setTankQualityFilter={setTankQualityFilter} filteredTankCount={filteredTankCount} /></div>}
                     {selectedView === "רישום" && <div className="status-filter">
                         <button type="button" className={`status-filter-button ${selectedWrites === "לחץ" ? "active" : ""}`} onClick={() => { setSelectedWrites("לחץ"); }}><span>טמפ׳ ולחץ</span>{cellarPending("לחץ") > 0 && <span className="nav-badge">{cellarPending("לחץ")}</span>}</button>
                         <button type="button" className={`status-filter-button ${selectedWrites === "חם" ? "active" : ""}`} onClick={() => { setSelectedWrites("חם"); }}><span>סוכר ו־pH</span>{cellarPending("חם") > 0 && <span className="nav-badge">{cellarPending("חם")}</span>}</button>
@@ -728,6 +730,7 @@ function App() {
                     {selectedView === "ניהול" && <div className="status-filter">
                         <button type="button" className={`status-filter-button ${selectedAdminTools === "calculator" ? "active" : ""}`} onClick={() => setSelectedAdminTools("calculator")}><span>מחשבון למבשלן</span></button>
                         <button type="button" className={`status-filter-button ${selectedAdminTools === "packagingSheet" ? "active" : ""}`} onClick={() => setSelectedAdminTools("packagingSheet")}><span>דף אריזה להדפסה</span></button>
+                        <a className="status-filter-button" style={{ textDecoration: "none" }} href={`${import.meta.env.BASE_URL}weekly-cellar-sheet.html`} target="_blank" rel="noopener noreferrer">דף לחץ וטמפרטורה להדפסה</a>
                         
                         <button type="button" className={`status-filter-button ${selectedAdminTools === "specs" ? "active" : ""}`} onClick={() => setSelectedAdminTools("specs")}><span>הגדרות סלרינג</span></button>
                         {cellarManager && <button type="button" className={`status-filter-button ${selectedAdminTools === "changeBatchNumInFv" ? "active" : ""}`} onClick={() => setSelectedAdminTools("changeBatchNumInFv")}><span>שינוי אצווה במיכל- ידנית</span></button>}
