@@ -730,6 +730,7 @@ function App() {
                     {selectedView === "ניהול" && <div className="status-filter">
                         <button type="button" className={`status-filter-button ${selectedAdminTools === "calculator" ? "active" : ""}`} onClick={() => setSelectedAdminTools("calculator")}><span>מחשבון למבשלן</span></button>
                         <button type="button" className={`status-filter-button ${selectedAdminTools === "packagingSheet" ? "active" : ""}`} onClick={() => setSelectedAdminTools("packagingSheet")}><span>דף אריזה להדפסה</span></button>
+                        <a className="status-filter-button" style={{ textDecoration: "none" }} href={`${import.meta.env.BASE_URL}weekly-cellar-sheet.html`} target="_blank" rel="noopener noreferrer">דף לחץ וטמפרטורה להדפסה</a>
                         
                         <button type="button" className={`status-filter-button ${selectedAdminTools === "specs" ? "active" : ""}`} onClick={() => setSelectedAdminTools("specs")}><span>הגדרות סלרינג</span></button>
                         {cellarManager && <button type="button" className={`status-filter-button ${selectedAdminTools === "changeBatchNumInFv" ? "active" : ""}`} onClick={() => setSelectedAdminTools("changeBatchNumInFv")}><span>שינוי אצווה במיכל- ידנית</span></button>}
