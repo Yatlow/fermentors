@@ -2,7 +2,6 @@ import {
   collection,
   doc,
   getDocs,
-  limit,
   query,
   setDoc,
   where,
@@ -26,7 +25,7 @@ export type MashAcidHistoryRow = {
   sheetUrl: string;
 };
 
-const CACHE_PREFIX = "fermentors:brewing:acid-history:v5:";
+const CACHE_PREFIX = "fermentors:brewing:acid-history:v6:";
 const CACHE_TTL_MS = 12 * 60 * 60 * 1000;
 
 
@@ -83,13 +82,12 @@ async function loadFirestoreAcidHistory(
     query(
       collection(db, "brewAcidHistory"),
       where("styleKey", "in", acidStyleAliases(style)),
-      limit(30),
     ),
   );
   return snapshot.docs
     .map((item) => item.data() as MashAcidHistoryRow & { sortKey?: number })
     .sort((a, b) => Number(b.sortKey || 0) - Number(a.sortKey || 0))
-    .slice(0, 9);
+    .slice(0, 10);
 }
 
 async function persistLegacyRows(
