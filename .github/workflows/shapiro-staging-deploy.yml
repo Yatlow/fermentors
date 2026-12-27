@@ -1,5 +1,5 @@
 name: Shapiro Apps Script staging (isolated)
-# One-off staging HEAD sync is gated by an exact commit marker and branch.
+# One-off staging HEAD sync requires a deliberate commit marker, exact branch and passed tests.
 on:
   push:
     branches: [migration/shapiro-ci-prep]
