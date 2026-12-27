@@ -40,8 +40,8 @@ jobs:
           node --test scripts/test-sheet-sync-outbox.mjs
       - name: Check explicit staging operation
         env:
-          OPERATION: ${{ inputs.operation || 'validate' }
-          CONFIRMATION: ${{ inputs.confirmation || '' }
+          OPERATION: ${{ inputs.operation || 'validate' }}
+          CONFIRMATION: ${{ inputs.confirmation || '' }}
         run: |
           set -euo pipefail
           case "$OPERATION" in
@@ -56,8 +56,8 @@ jobs:
       - name: Inspect new projects; optional staging HEAD push
         shell: bash
         env:
-          CLASPRC_SHAPIRO_JSON: ${{ secrets.CLASPRC_SHAPIRO_JSON }
-          OPERATION: ${{ inputs.operation || 'validate' }
+          CLASPRC_SHAPIRO_JSON: ${{ secrets.CLASPRC_SHAPIRO_JSON }}
+          OPERATION: ${{ inputs.operation || 'validate' }}
         run: |
           set -euo pipefail
           umask 077
