@@ -6,6 +6,7 @@ on:
     paths:
       - ".github/workflows/shapiro-migration-verify.yml"
       - ".github/scripts/shapiro-compare.mjs"
+      - ".github/scripts/shapiro-drive-access.mjs"
   workflow_dispatch:
 
 permissions:
@@ -92,6 +93,7 @@ jobs:
             17Wpcc-MkSoiZ3Y2NFg3R-3RDib2mDK6lxuAsEovLxROxFb_O4WKI96BH \
             AKfycbxdldUogDSqjUM_Ojg-lEw_7sYOh2ofhQe7VbOdYb7869WffTpTWGo3hBtCjpgZcN6d
 
+          node .github/scripts/shapiro-drive-access.mjs "$(npm root -g)" "$auth"
           echo 'Read-only verification complete. No Apps Script project was changed.'
 
   backlog:

@@ -13,6 +13,10 @@ let step='authentication';
 async function main() {
   const {credentials}=await initAuth({authFilePath});
   if ((await getUserInfo(credentials))?.email !== 'app@shapirobeer.co.il') throw Error();
+  const trash=async id=>{
+    const result=await request('PATCH','https://www.googleapis.com/drive/v3/files/'+id+'?fields=trashed',{trashed:true});
+    if (!result.trashed) throw Error();
+  };
   const sheets='https://sheets.googleapis.com/v4/spreadsheets';
   const request = async (method,url,data) =>
     (await credentials.request({url,method,data,retry:false,maxRedirects:0})).data;
@@ -48,8 +52,7 @@ async function main() {
     } finally {
       const prior=step;
       step='trash disposable imported spreadsheet';
-      const result=await request('PATCH',created+'?fields=trashed',{trashed:true});
-      if (!result.trashed) throw Error();
+      await trash(file.id);
       console.log('Imported test spreadsheet moved to Trash');
       step=prior;
     }
@@ -76,8 +79,7 @@ async function main() {
   } finally {
     const prior=step;
     step='trash the disposable test spreadsheet';
-    const result=await request('PATCH','https://www.googleapis.com/drive/v3/files/'+id+'?fields=trashed',{trashed:true});
-    if (!result.trashed) throw Error();
+    await trash(id);
     console.log('Test spreadsheet moved to Trash');
     step=prior;
   }
