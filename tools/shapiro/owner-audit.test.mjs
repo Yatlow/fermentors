@@ -47,3 +47,15 @@ test('owner report detects mismatched sheet mappings and legacy owners',()=>{
   assert.equal(result.totalTriggers,2);
   for(const key of ['reviewOtherTriggers','orphanedMappings','unmappedEdit']) assert.equal(result.totals[key],1);
 });
+test('owner report preserves independent maintenance schedules and flags duplicate timers',()=>{
+  const a=audit(['server/asyncLogTrigger.js'],[]);
+  const scheduled=['runAsyncMaintenance_', 'syncCalendarToFirestore', 'clearPackagingCache',
+    'cleanOldCalendarEvents','resetChangeCache','calculateWeeklyStyleAverages','syncActiveHistoricalMeasurements'];
+  for(const name of scheduled) a.app.ScriptApp.newTrigger(name).timeBased().everyHours(1).create();
+  const {totals}=a.read();
+  for (const name of scheduled) assert.equal(totals[name],1);
+  assert.equal(totals.reviewOtherTriggers,undefined);
+  assert.equal(totals.duplicateScheduledTriggers,undefined);
+  a.app.ScriptApp.newTrigger(scheduled[1]).timeBased().everyHours(1).create();
+  assert.equal(a.read().totals.duplicateScheduledTriggers,1);
+});

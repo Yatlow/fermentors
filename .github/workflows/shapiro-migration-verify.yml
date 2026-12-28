@@ -105,8 +105,34 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      deployments: read
     steps:
       # Independent runner, no checkout, dependencies or scripts from the PR.
+      - name: Inspect branch restriction without entering the production environment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node --input-type=module <<'NODE'
+          const url='https://api.github.com/repos/Yatlow/fermentors/environments/shapiro-production';
+          const get=async suffix=>{
+            const r=await fetch(url+suffix,{headers:{authorization:'Bearer '+process.env.GH_TOKEN},redirect:'error'});
+            if(!r.ok) return {unavailable:r.status};
+            return r.json();
+          };
+          const env=await get('');
+          if(env.unavailable) {
+            console.log('::warning::Environment metadata unavailable ('+env.unavailable+'). Verify with owner before cutover.');
+          } else {
+            const rules=env.deployment_branch_policy;
+            const policies=rules?.custom_branch_policies ? await get('/deployment-branch-policies?per_page=100') : {};
+            const first=policies.branch_policies?.[0];
+            if(policies.total_count===1 && first?.name==='main' && first.type==='branch') {
+              console.log('Verified main-only branch policy for the production environment.');
+            } else {
+              console.log('::warning::Main-only branch protection not established. Require administrator review before cutover.');
+            }
+          }
+          NODE
       - uses: google-github-actions/auth@v2
         with:
           credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_FERMENTER_DASHBOARD_BADA3 }}
@@ -154,7 +180,11 @@ jobs:
             return res.json();
           }
           const fn = await get('https://cloudfunctions.googleapis.com/v2/projects/'+project+
-            '/locations/europe-west1/functions/qualityReport?fields=state,serviceConfig(environmentVariables,revision)','Function metadata');
+            '/locations/europe-west1/functions/qualityReport?fields=state,serviceConfig(environmentVariables,revision,secretEnvironmentVariables(key,secret,version))','Function metadata');
+          const bound=fn.serviceConfig?.secretEnvironmentVariables?.some(v=>
+            v.key==='QUALITY_WEBHOOK_SECRET' && v.secret==='QUALITY_WEBHOOK_SECRET' && Boolean(v.version));
+          if(!bound) throw Error('Expected webhook secret reference not present on the live function');
+          console.log('Live webhook secret binding verified (metadata only).');
           const route = fn.serviceConfig?.environmentVariables?.QUALITY_APPS_SCRIPT_URL;
           if (fn.state!=='ACTIVE' || route!=='https://script.google.com/macros/s/AKfycbzSq8vnL_P9DOkiXluKReSUNFILqlRkK-WxnPC_Q0BNt23rFHbLpRlkvPudbqElqw5h/exec') {
             console.error('Live quality route verification failed (active='+ (fn.state==='ACTIVE')+', configured='+Boolean(route)+')');
@@ -165,6 +195,28 @@ jobs:
           const latest=hosting.releases?.[0];
           if(!latest?.version?.name || !latest.releaseTime) throw Error('Missing Hosting rollback version');
           console.log('Current Hosting version: '+latest.version.name.split('/').pop()+' @ '+latest.releaseTime);
+          NODE
+
+      - name: Check for an unconditional Firestore writer role without exposing IAM details
+        if: success() || failure()
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import { execFileSync } from 'node:child_process';
+          const access = execFileSync('gcloud',['auth','print-access-token'],{encoding:'utf8'}).trim();
+          const response=await fetch('https://cloudresourcemanager.googleapis.com/v1/projects/fermenter-dashboard-bada3:getIamPolicy?fields=bindings(role,members,condition)',{
+            method:'POST',redirect:'error',headers:{authorization:'Bearer '+access,'content-type':'application/json'},
+            body:JSON.stringify({options:{requestedPolicyVersion:3}})});
+          if(!response.ok) {
+            console.log('::warning::Project IAM metadata unavailable ('+response.status+'). Check write permissions independently.');
+          } else {
+            const {bindings}=await response.json();
+            const roles=['roles/owner','roles/editor','roles/datastore.owner','roles/datastore.user'];
+            const direct=bindings?.some(b=>!b.condition && roles.includes(b.role) &&
+              b.members?.includes('user:app@shapirobeer.co.il'));
+            if(direct) console.log('Direct unconditional Firestore writer role confirmed. No document was written.');
+            else console.log('::warning::No recognized direct writer grant verified. Review custom and inherited roles.');
+          }
           NODE
 
   rollback:

@@ -10,7 +10,9 @@ function shapiroOwnerAudit_() {
   const main = typeof runAsyncMaintenance_ === 'function';
   const listener = typeof hourlyCellarListenerMaintenance === 'function';
   if (main === listener) throw Error('Unrecognized project');
-  const known = new Set(main ? ['runAsyncMaintenance_', 'brewingSheetOnEdit'] :
+  const known = new Set(main ? ['runAsyncMaintenance_', 'brewingSheetOnEdit',
+    'syncCalendarToFirestore','cleanOldCalendarEvents','clearPackagingCache',
+    'resetChangeCache','calculateWeeklyStyleAverages','syncActiveHistoricalMeasurements'] :
     ['cellarSheetOnEdit','hourlyCellarListenerMaintenance']);
   const mapped = new Set();
   const installed = new Set();
@@ -58,6 +60,7 @@ function shapiroOwnerAudit_() {
     const handler = trigger.getHandlerFunction();
     if (!known.has(handler)) { count('reviewOtherTriggers'); continue; }
     count(handler);
+    if (!handler.endsWith('OnEdit') && totals[handler]>1) count('duplicateScheduledTriggers');
     if (handler.endsWith('OnEdit')) {
       const id = String(trigger.getTriggerSourceId() || '');
       if (!id || installed.has(id)) count('invalidOrDuplicateEdit');
