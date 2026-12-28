@@ -7,6 +7,7 @@ on:
       - ".github/workflows/shapiro-migration-verify.yml"
       - ".github/scripts/shapiro-compare.mjs"
       - ".github/scripts/shapiro-drive-access.mjs"
+      - "tools/shapiro/**"
   workflow_dispatch:
 
 permissions:
@@ -30,6 +31,8 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Validate owner inventory with synthetic properties
+        run: node --test tools/shapiro/owner-audit.test.mjs
       - name: Build expected shared picker
         run: npx --yes esbuild@0.28.2 src/SERVICES/planning/shipmentDecisionPicking.ts --bundle --platform=neutral --format=iife --global-name=SharedShipmentPicking --target=es2020 --outfile=server/sharedShipmentPicking.generated.js
 
