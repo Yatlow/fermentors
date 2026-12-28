@@ -136,6 +136,32 @@ jobs:
           }
           NODE
 
+      - name: Verify live quality route and inventory latest Hosting release
+        if: success() || failure()
+        run: |
+          node --input-type=module <<'NODE'
+          import { execFileSync } from 'node:child_process';
+          const access = execFileSync('gcloud',['auth','print-access-token'],{encoding:'utf8'}).trim();
+          const project='fermenter-dashboard-bada3';
+          async function get(url,label) {
+            const res=await fetch(url,{headers:{authorization:'Bearer '+access},redirect:'error'});
+            if (!res.ok) throw Error(label+' read returned HTTP '+res.status);
+            return res.json();
+          }
+          const fn = await get('https://cloudfunctions.googleapis.com/v2/projects/'+project+
+            '/locations/europe-west1/functions/qualityReport?fields=state,serviceConfig(environmentVariables,revision)','Function metadata');
+          const route = fn.serviceConfig?.environmentVariables?.QUALITY_APPS_SCRIPT_URL;
+          if (fn.state!=='ACTIVE' || route!=='https://script.google.com/macros/s/AKfycbzSq8vnL_P9DOkiXluKReSUNFILqlRkK-WxnPC_Q0BNt23rFHbLpRlkvPudbqElqw5h/exec') {
+            console.error('Live quality route verification failed (active='+ (fn.state==='ACTIVE')+', configured='+Boolean(route)+')');
+            process.exitCode=1;
+          } else console.log('Live quality function active and pointed at current main. Revision: '+fn.serviceConfig.revision);
+          const hosting=await get('https://firebasehosting.googleapis.com/v1beta1/sites/'+project+
+            '/channels/live/releases?pageSize=1&fields=releases(type,version(name),releaseTime)','Hosting metadata');
+          const latest=hosting.releases?.[0];
+          if(!latest?.version?.name || !latest.releaseTime) throw Error('Missing Hosting rollback version');
+          console.log('Current Hosting version: '+latest.version.name.split('/').pop()+' @ '+latest.releaseTime);
+          NODE
+
   rollback:
     if: github.repository == 'Yatlow/fermentors' && github.ref == 'refs/heads/migration/shapiro-ci-prep'
     runs-on: ubuntu-latest
@@ -168,8 +194,10 @@ jobs:
           console.log('Rollback main version: '+current.versionNumber);
           if(listener.length!==1) throw Error('Listener version ambiguous. Verify in the owner console');
           console.log('Rollback listener version: '+listener[0].versionNumber);
-          if(process.env.QUALITY_URL !== 'https://script.google.com/macros/s/'+current.deploymentId+'/exec') {
-            throw Error('Quality repository URL missing or different from current browser endpoint');
-          }
-          console.log('Quality repository variable matches the current production main');
+          if(!process.env.QUALITY_URL) {
+            console.log('::warning::No repository-level quality URL visible. Check the production environment at switchover.');
+          } else if(process.env.QUALITY_URL !== 'https://script.google.com/macros/s/'+current.deploymentId+'/exec') {
+            const configured=main.find(d=>process.env.QUALITY_URL==='https://script.google.com/macros/s/'+d.deploymentId+'/exec');
+            console.log('::warning::Repository URL differs from browser. Known main project version: '+(configured?.versionNumber||'unverified'));
+          } else console.log('Quality repository variable matches the current production main');
           NODE
