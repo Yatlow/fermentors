@@ -135,3 +135,41 @@ jobs:
             }
           }
           NODE
+
+  rollback:
+    if: github.repository == 'Yatlow/fermentors' && github.ref == 'refs/heads/migration/shapiro-ci-prep'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --global @google/clasp@3.4.1
+      - name: Check current deployment versions without touching sources or endpoints
+        env:
+          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
+          QUALITY_URL: ${{ vars.QUALITY_APPS_SCRIPT_URL }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          test -n "$CLASPRC_JSON"
+          printf '%s' "$CLASPRC_JSON" > "$work/.clasprc.json"
+          unset CLASPRC_JSON
+          clasp --auth "$work/.clasprc.json" --json list-deployments 1ALuoqrBwhSVlIdJ56DCYFxmJhT9RRgoW0wD2dL6zXgUQsF1HVzR8J8QK > "$work/main.json"
+          clasp --auth "$work/.clasprc.json" --json list-deployments 1S4vqA9svVVNVQ7gBuBMf58S8fleLhKKewACbkmg3kXbTLmE_fYyUJ3xp > "$work/listener.json"
+          node - "$work" <<'NODE'
+          const main = require(process.argv[2]+'/main.json');
+          const listener = require(process.argv[2]+'/listener.json').filter(d=>Number(d.versionNumber)>0);
+          const current = main.find(d=>d.deploymentId==='AKfycbzSq8vnL_P9DOkiXluKReSUNFILqlRkK-WxnPC_Q0BNt23rFHbLpRlkvPudbqElqw5h' && Number(d.versionNumber)>0);
+          if(!current) throw Error('Current browser deployment not found');
+          console.log('Rollback main version: '+current.versionNumber);
+          if(listener.length!==1) throw Error('Listener version ambiguous. Verify in the owner console');
+          console.log('Rollback listener version: '+listener[0].versionNumber);
+          if(process.env.QUALITY_URL !== 'https://script.google.com/macros/s/'+current.deploymentId+'/exec') {
+            throw Error('Quality repository URL missing or different from current browser endpoint');
+          }
+          console.log('Quality repository variable matches the current production main');
+          NODE

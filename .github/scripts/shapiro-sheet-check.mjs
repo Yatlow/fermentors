@@ -18,10 +18,43 @@ async function main() {
     (await credentials.request({url,method,data,retry:false,maxRedirects:0})).data;
   step='create isolated spreadsheet';
   const name = 'Shapiro migration test ' + crypto.randomUUID();
-  const fresh = await request('POST',sheets,{
+  let fresh;
+  try {
+    fresh = await request('POST',sheets,{
     properties:{title:name,locale:'en_GB',timeZone:'Asia/Jerusalem'},
     sheets:[{properties:{title:'Isolated'}}],
   });
+  } catch (e) {
+    // Default clasp clients can have Drive enabled but no Sheets API.
+    if (e?.response?.status !== 403 || !e.response.data?.error?.details?.some(d=>d.reason==='SERVICE_DISABLED')) throw e;
+    console.log('::warning::Sheets API is disabled for this clasp client. Checking Drive conversion only.');
+    step='import synthetic measurement using Drive';
+    const csv = [header,row].map(r=>r.join(',')).join('\r\n');
+    const type='application/vnd.google-apps.spreadsheet';
+    const boundary='shapiro'+crypto.randomUUID();
+    const upload = ['--'+boundary,'Content-Type: application/json; charset=UTF-8','',
+      JSON.stringify({name,mimeType:type}),'--'+boundary,'Content-Type: text/csv; charset=UTF-8','',csv,'--'+boundary+'--',''].join('\r\n');
+    const {data:file}=await credentials.request({
+      method:'POST',url:'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType',
+      headers:{'Content-Type':'multipart/related; boundary='+boundary},data:upload,retry:false,maxRedirects:0});
+    if(!/^[\w-]{12,}$/.test(file?.id||'') || file.name!==name || file.mimeType!==type) throw Error();
+    const created='https://www.googleapis.com/drive/v3/files/'+file.id;
+    try {
+      step='export isolated Google spreadsheet';
+      const csvBack=await request('GET',created+'/export?mimeType=text%2Fcsv');
+      if (typeof csvBack!=='string' || !csvBack.includes(row[7]) || !csvBack.includes(header[0]) ||
+          csvBack.trim().split(/\r?\n/).length!==2) throw Error();
+      console.log('Drive import and export passed on a newly created native spreadsheet');
+    } finally {
+      const prior=step;
+      step='trash disposable imported spreadsheet';
+      const result=await request('PATCH',created+'?fields=trashed',{trashed:true});
+      if (!result.trashed) throw Error();
+      console.log('Imported test spreadsheet moved to Trash');
+      step=prior;
+    }
+    return;
+  }
   const id=fresh.spreadsheetId;
   if (!/^[\w-]{12,}$/.test(id||'') || fresh.properties.title!==name) throw Error();
   const url=sheets+'/'+id+'/values';
