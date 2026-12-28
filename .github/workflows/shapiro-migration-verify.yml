@@ -5,6 +5,7 @@ on:
     branches: [migration/shapiro-ci-prep]
     paths:
       - ".github/workflows/shapiro-migration-verify.yml"
+      - ".github/scripts/shapiro-compare.mjs"
   workflow_dispatch:
 
 permissions:
@@ -21,9 +22,15 @@ jobs:
     runs-on: ubuntu-latest
     environment: shapiro-staging
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+
+      - name: Build expected shared picker
+        run: npx --yes esbuild@0.28.2 src/SERVICES/planning/shipmentDecisionPicking.ts --bundle --platform=neutral --format=iife --global-name=SharedShipmentPicking --target=es2020 --outfile=server/sharedShipmentPicking.generated.js
 
       - name: Install pinned clasp
         run: npm install --global @google/clasp@3.4.1
@@ -58,35 +65,73 @@ jobs:
           NODE
 
           verify_project() {
-            local label="$1" project_id="$2" deployment_id="$3" expected_function="$4"
+            local label="$1" project_id="$2" deployment_id="$3"
             local folder="$work/$label"
-            mkdir "$folder"
-            printf '{"scriptId":"%s","rootDir":"."}\n' "$project_id" > "$folder/.clasp.json"
-            (
-              cd "$folder"
-              clasp --auth "$auth" --json list-deployments "$project_id" > deployments.json
-              node - deployments.json "$deployment_id" <<'NODE'
+            mkdir -p "$folder"/{head,version}
+            clasp --auth "$auth" --json list-deployments "$project_id" > "$folder/deployments.json"
+            node - "$folder/deployments.json" "$deployment_id" <<'NODE'
           const fs = require('node:fs');
           const deployments = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
-          if (!deployments.some(d => d.deploymentId === process.argv[3] && Number(d.versionNumber) > 0)) {
-            throw new Error('Expected versioned staging deployment not found');
+          if (!deployments.some(d => d.deploymentId === process.argv[3] && Number(d.versionNumber) === 2)) {
+            throw new Error('Unexpected Web App version or deployment');
           }
           NODE
-              clasp --auth "$auth" pull >/dev/null
-              test -f appsscript.json
-              grep -R -q --include='*.js' --include='*.gs' "function $expected_function(" .
-            )
-            echo "$label: expected source and versioned deployment verified."
+            for path in head version; do
+              printf '{"scriptId":"%s","rootDir":"."}\n' "$project_id" > "$folder/$path/.clasp.json"
+            done
+            (cd "$folder/head" && clasp --auth "$auth" pull >/dev/null)
+            (cd "$folder/version" && clasp --auth "$auth" pull --versionNumber 2 >/dev/null)
+            node .github/scripts/shapiro-compare.mjs "$label" "$folder/head" "$folder/version"
           }
 
-          verify_project main \
+          verify_project server \
             1gMoMFhhvszpAuFYJw_rDP2UOpqbGBYXvt6GngHOFEe9Va_L_j139GIaV \
-            AKfycbyc2K7EPOKcEI4uY9-luD__ZcKuotuz2LfoUUUhcbAWtolHUI3qe45JtbI7hCUDoY8aTQ \
-            syncAllFermentors
+            AKfycbyc2K7EPOKcEI4uY9-luD__ZcKuotuz2LfoUUUhcbAWtolHUI3qe45JtbI7hCUDoY8aTQ
 
-          verify_project listener \
+          verify_project cellar-listener \
             17Wpcc-MkSoiZ3Y2NFg3R-3RDib2mDK6lxuAsEovLxROxFb_O4WKI96BH \
-            AKfycbxdldUogDSqjUM_Ojg-lEw_7sYOh2ofhQe7VbOdYb7869WffTpTWGo3hBtCjpgZcN6d \
-            setupCellarListenerService
+            AKfycbxdldUogDSqjUM_Ojg-lEw_7sYOh2ofhQe7VbOdYb7869WffTpTWGo3hBtCjpgZcN6d
 
           echo 'Read-only verification complete. No Apps Script project was changed.'
+
+  backlog:
+    if: github.repository == 'Yatlow/fermentors' && github.ref == 'refs/heads/migration/shapiro-ci-prep'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      # Independent runner, no checkout, dependencies or scripts from the PR.
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_FERMENTER_DASHBOARD_BADA3 }}
+      - uses: google-github-actions/setup-gcloud@v2
+        with:
+          project_id: fermenter-dashboard-bada3
+      - name: Read aggregate queue counts only
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import { execFileSync } from 'node:child_process';
+          const access = execFileSync('gcloud', ['auth','print-access-token'], {encoding:'utf8'}).trim();
+          const url = 'https://firestore.googleapis.com/v1/projects/fermenter-dashboard-bada3/databases/(default)/documents:runAggregationQuery';
+          for (const [collectionId, fieldPath, states] of [
+            ['sheetSyncJobs','state',['pending','failed']],
+            ['brewSheetCreationJobs','state',['queued','creating','failed']],
+            ['qualitySubmissions','status',['queued','transfer','processing','dead']],
+          ]) {
+            for (const state of states) {
+              const structuredQuery = {from:[{collectionId}],where:{fieldFilter:{field:{fieldPath},op:'EQUAL',value:{stringValue:state}}}};
+              const response = await fetch(url, {method:'POST',redirect:'error',headers:{
+                authorization:'Bearer '+access, 'content-type':'application/json'},
+                body:JSON.stringify({structuredAggregationQuery:{structuredQuery,aggregations:[{count:{},alias:'jobs'}]}})});
+              if (!response.ok) throw Error('Aggregate read failed: HTTP '+response.status);
+              const rows = await response.json();
+              const count = rows.find(r=>r.result)?.result?.aggregateFields?.jobs?.integerValue;
+              if (!/^\d+$/.test(count)) throw Error('Unknown aggregate');
+              console.log(collectionId + ' ' + state + ' count=' + count);
+              if (Number(count)>0) process.exitCode=1;
+            }
+          }
+          NODE
