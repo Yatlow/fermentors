@@ -46,6 +46,25 @@ The active quality function currently targets the production main. The audit job
 4. Exercise a separately isolated Apps Script writer using disposable resources. Verify the template recipients and sender before a single authorized test delivery. The live quality worker has multiple recipients. Do not enable it for this test or put any test address into GitHub.
 5. During the approved quiet window stop old ingress including cached clients and wait for outstanding executions. A successful authenticated POST calls `writeOperationReceipt_` which can recreate the five-minute trigger. Deleting it while leaving old requests flowing risks two active workers. Include main-project `brewingSheetOnEdit` triggers for ACTION 0, in addition to listener `cellarSheetOnEdit` for ACTION 1. Reconcile after transfer and verify zero old writers before resuming.
 
+## Owner evidence supplied after the initial audit (2026-12-28/29)
+
+- Old main: 10 triggers, 65 mapped sheets, 1020 properties, 369662 estimated bytes; 32 unclassified entries require review. Private backup reported created (1020 properties, 10 triggers). Old listener: 16 triggers, 15 mappings, 16 properties; private backup reported created. Verify restricted access and refresh both snapshots at cutover.
+- New main: zero triggers, zero mappings, five configuration properties; email disabled, new listener route configured. New listener: zero triggers, zero mappings, one configuration property. Temporary OwnerAudit files were added to all four HEADs; remove only those temporary files and recheck source parity.
+- Owner-local fingerprints matched within each listener pair and differed across pairs. EmailJS and webhook fingerprints matched across main projects; Firebase Secret Manager enabled version 1 matched the webhook fingerprint. No secret values recorded here.
+- Production environment branch policy verified by administrator CLI: exactly main; administrator bypass enabled. Production credential identity still requires separate verification. Brewery account can list Firebase project, Hosting, qualityReport v2 and secret metadata; owner role reported in IAM. Actual deployment remains untested.
+- Confirmed old main timer schedules (Asia/Jerusalem):
+
+| Handler | Schedule |
+| --- | --- |
+| syncCalendarToFirestore | hourly |
+| clearPackagingCache | first of month, 02:00–03:00 |
+| cleanOldCalendarEvents | Sunday, 00:00–01:00 |
+| resetChangeCache | first of month, 00:00–01:00 |
+| calculateWeeklyStyleAverages | Saturday, 09:00–10:00 |
+| syncActiveHistoricalMeasurements | daily, 03:00–04:00 |
+
+- Still blocked: production credential identity, actual isolated hosted integration, verified single-recipient mail, classification and transfer of durable state, ownership audit, removal of temporary helpers and fresh queue checks. No production switch authorized.
+
 ## Inventory and immutable targets
 
 - Firebase Hosting / Firestore project: `fermenter-dashboard-bada3` (same project throughout transition).
