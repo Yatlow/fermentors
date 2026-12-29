@@ -32,7 +32,7 @@ jobs:
           node-version: "22"
 
       - name: Validate owner inventory with synthetic properties
-        run: node --test tools/shapiro/owner-audit.test.mjs tools/shapiro/receipt-plan.test.mjs tools/shapiro/trigger-plan.test.mjs
+        run: node --test tools/shapiro/owner-audit.test.mjs tools/shapiro/receipt-plan.test.mjs tools/shapiro/trigger-plan.test.mjs tools/shapiro/state-transfer.test.mjs
       - name: Build expected shared picker
         run: npx --yes esbuild@0.28.2 src/SERVICES/planning/shipmentDecisionPicking.ts --bundle --platform=neutral --format=iife --global-name=SharedShipmentPicking --target=es2020 --outfile=server/sharedShipmentPicking.generated.js
 
