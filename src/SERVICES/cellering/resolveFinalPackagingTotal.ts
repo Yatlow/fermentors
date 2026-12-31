@@ -1,12 +1,7 @@
+import { callAppsScriptPost, type AppsScriptEnvelope } from "../getAndPost/appsScriptClient";
 import { getMeasurementsByBatch } from "../getAndPost/gettAllDataByBatch";
 import type { Fermentor } from "../../App";
 import type { Measurement } from "../cellering/calculateCelleringRecomendations";
-
-// const KEG_LITERS = 20;
-// const BOTTLE_LITERS = 0.330;
-
-const GOOGLE_SCRIPT_URL =
-    "https://script.google.com/macros/s/AKfycbzSq8vnL_P9DOkiXluKReSUNFILqlRkK-WxnPC_Q0BNt23rFHbLpRlkvPudbqElqw5h/exec";
 
 const LITERS_REGEX = /סה["״']?כ\s*([\d.]+)\s*ליטר/;
 
@@ -38,24 +33,11 @@ async function fetchLegacyCellLiters(
     sheetUrl: string,
     cellType: "kegs" | "crates"
 ): Promise<number | null> {
-    const response = await fetch(GOOGLE_SCRIPT_URL, {
-        method: "POST",
-        headers: { "Content-Type": "text/plain;charset=utf-8" },
-        body: JSON.stringify({
-            action: "checkLegacyPackagingCell",
-            sheetUrl,
-            cellType,
-        }),
+    const parsed = await callAppsScriptPost<AppsScriptEnvelope<{ rawValue?: number | null }>>({
+        action: "checkLegacyPackagingCell",
+        sheetUrl,
+        cellType,
     });
-
-    const text = await response.text();
-    let parsed: { success: boolean; result?: { rawValue?: number }; error?: string };
-
-    try {
-        parsed = JSON.parse(text);
-    } catch {
-        return null;
-    }
 
     if (!parsed.success || parsed.result?.rawValue === undefined) return null;
 
@@ -63,7 +45,6 @@ async function fetchLegacyCellLiters(
     if (!Number.isFinite(rawValue)) return null;
 
     return round2(rawValue);
-    // return cellType === "kegs" ? rawValue * KEG_LITERS : rawValue * BOTTLE_LITERS;
 }
 
 export async function resolveFinalPackagingTotal(

@@ -1,13 +1,7 @@
-name: Deploy Apps Script
+name: Deploy Apps Script (Shapiro account)
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - "server/**"
-      - ".github/scripts/validate-apps-script-runtime.mjs"
-      - ".github/workflows/apps-script-deploy.yml"
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -15,67 +9,112 @@ permissions:
 
 concurrency:
   group: apps-script-production
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   deploy:
-    name: Push and update Web App
+    if: github.ref == 'refs/heads/main' && github.repository == 'Yatlow/fermentors'
+    name: Verify and promote Shapiro Apps Script versions
+    timeout-minutes: 15
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: server
-
+    environment: shapiro-production
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
         with:
-          node-version: "20"
-
-      - name: Build shared shipment picker for Apps Script
-        working-directory: .
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build source and validate
         run: |
           npm ci
-          npx --yes esbuild src/SERVICES/planning/shipmentDecisionPicking.ts --bundle --platform=neutral --format=iife --global-name=SharedShipmentPicking --target=es2020 --outfile=server/sharedShipmentPicking.generated.js
-
-      - name: Install clasp
-        run: npm install --global @google/clasp
-
-      - name: Restore clasp credentials
-        env:
-          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
-        run: |
-          if [ -z "$CLASPRC_JSON" ]; then
-            echo "Missing GitHub Actions secret: CLASPRC_JSON"
-            exit 1
-          fi
-          printf '%s' "$CLASPRC_JSON" > "$HOME/.clasprc.json"
-          chmod 600 "$HOME/.clasprc.json"
-
-      - name: Validate Apps Script project
-        run: |
-          test -f .clasp.json
-          test -f appsscript.json
-          for file in *.js; do
-            echo "Syntax check: $file"
-            node --check "$file"
-          done
-          cd ..
+          npx --yes esbuild@0.28.2 src/SERVICES/planning/shipmentDecisionPicking.ts --bundle --platform=neutral --format=iife --global-name=SharedShipmentPicking --target=es2020 --outfile=server/sharedShipmentPicking.generated.js
+          for file in server/*.js cellar-listener/*.js; do node --check "$file"; done
           node .github/scripts/validate-apps-script-runtime.mjs
-
-      - name: Push Apps Script sources
-        run: clasp push --force
-
-      - name: Update production Web App deployment
+          node --test scripts/test-sheet-sync-outbox.mjs functions/tests/*.test.mjs
+          node scripts/test-shapiro-routing.mjs
+      - name: Install clasp
+        run: npm install --global @google/clasp@3.4.1
+      - name: Authenticate as the brewery account and deploy both scripts
+        shell: bash
         env:
-          # This deployment id is already public in the Web App URL used by the frontend.
-          APPS_SCRIPT_DEPLOYMENT_ID: AKfycbzSq8vnL_P9DOkiXluKReSUNFILqlRkK-WxnPC_Q0BNt23rFHbLpRlkvPudbqElqw5h
+          BEFORE: ${{ github.event.before }}
+          CLASPRC_SHAPIRO_JSON: ${{ secrets.CLASPRC_SHAPIRO_JSON }}
         run: |
-          clasp deploy \
-            --deploymentId "$APPS_SCRIPT_DEPLOYMENT_ID" \
-            --description "GitHub ${GITHUB_SHA::7}"
-
-      - name: Show deployments
-        run: clasp deployments
+          set -euo pipefail
+          test -n "${CLASPRC_SHAPIRO_JSON:-}" || { echo '::error::shapiro-production environment credential not set'; exit 1; }
+          umask 077
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          auth="$work/.clasprc.json"
+          printf '%s' "$CLASPRC_SHAPIRO_JSON" > "$auth"
+          unset CLASPRC_SHAPIRO_JSON
+          chmod 600 "$auth"
+          clasp --auth "$auth" --json show-authorized-user > "$work/user.json"
+          node - "$work/user.json" <<'NODE'
+          const fs = require('node:fs');
+          const user = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+          if (!user.loggedIn || String(user.email || '').toLowerCase() !== 'app@shapirobeer.co.il') {
+            throw new Error('Refusing deploy under incorrect Google account');
+          }
+          NODE
+          version() {
+            clasp --auth "$auth" --json list-deployments "$1" > "$work/deployments.json"
+            node - "$work/deployments.json" "$2" <<'NODE'
+          const rows = require(process.argv[2]);
+          const version = rows.find(d => d.deploymentId === process.argv[3])?.versionNumber;
+          if (!Number.isInteger(version) || version < 2) throw Error('Expected versioned deployment missing');
+          console.log(version);
+          NODE
+          }
+          read_source() {
+            local folder="$1" script="$2"
+            shift 2
+            mkdir "$folder"
+            printf '{"scriptId":"%s","rootDir":"."}\n' "$script" > "$folder/.clasp.json"
+            (cd "$folder" && clasp --auth "$auth" pull "$@" >/dev/null)
+          }
+          promote() {
+            local name="$1" script="$2" deployment="$3" current updated
+            local -a sources=("$name")
+            if [[ "$name" == server ]]; then
+              sources+=(src/SERVICES/planning/{shipmentDecisionPicking,shipmentPicking}.ts src/SERVICES/cooler/truckCapacity.ts)
+            fi
+            node - "$name" "$script" <<'NODE'
+          if (require('./'+process.argv[2]+'/.clasp.json').scriptId !== process.argv[3]) {
+            throw Error('Unexpected Apps Script target');
+          }
+          NODE
+            current="$(version "$script" "$deployment")"
+            read_source "$work/$name-head" "$script"
+            read_source "$work/$name-published" "$script" --versionNumber "$current"
+            if node .github/scripts/shapiro-compare.mjs "$name" "$work/$name-head" "$work/$name-published"; then
+              echo "$name @$current already verified"
+              return
+            fi
+            # On the cutover commit and UI-only pushes, any drift is unexpected.
+            # An intentional manual deploy on main can recover an interrupted publish.
+            if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ]]; then
+              test -n "$BEFORE"
+              git cat-file -e "$BEFORE^{commit}"
+              if git diff --quiet "$BEFORE" "$GITHUB_SHA" -- "${sources[@]}" ":(exclude)$name/.clasp.json"; then
+                echo "::error::Unexpected $name drift. Refusing to overwrite the remote project."
+                exit 1
+              else
+                test "$?" -eq 1
+              fi
+            fi
+            (
+              cd "$name"
+              clasp --auth "$auth" push --force
+              clasp --auth "$auth" deploy --deploymentId "$deployment" --description "GitHub ${GITHUB_SHA::7}"
+            )
+            updated="$(version "$script" "$deployment")"
+            test "$updated" -gt "$current"
+            read_source "$work/$name-final" "$script" --versionNumber "$updated"
+            read_source "$work/$name-final-head" "$script"
+            node .github/scripts/shapiro-compare.mjs "$name" "$work/$name-final" "$work/$name-final-head"
+          }
+          promote cellar-listener 17Wpcc-MkSoiZ3Y2NFg3R-3RDib2mDK6lxuAsEovLxROxFb_O4WKI96BH AKfycbxdldUogDSqjUM_Ojg-lEw_7sYOh2ofhQe7VbOdYb7869WffTpTWGo3hBtCjpgZcN6d
+          promote server 1gMoMFhhvszpAuFYJw_rDP2UOpqbGBYXvt6GngHOFEe9Va_L_j139GIaV AKfycbyc2K7EPOKcEI4uY9-luD__ZcKuotuz2LfoUUUhcbAWtolHUI3qe45JtbI7hCUDoY8aTQ

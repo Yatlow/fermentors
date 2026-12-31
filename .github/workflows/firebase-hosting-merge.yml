@@ -10,10 +10,16 @@ on:
 
 concurrency:
   group: firebase-hosting-production
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
+  verify_backend:
+    if: github.ref == 'refs/heads/main' && github.repository == 'Yatlow/fermentors'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/apps-script-deploy.yml
   build_and_deploy:
+    needs: verify_backend
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -25,9 +31,11 @@ jobs:
         run: printf '{"version":"%s"}\n' "$GITHUB_SHA" > public/app-version.json
 
       - name: Verify and build
-        run: npm ci && npm test && npm run build
+        run: npm ci && npm test && npm run build && node scripts/test-shapiro-routing.mjs --built
         env:
           VITE_APP_VERSION: ${{ github.sha }}
+          # Cutover build only; PR previews retain their existing endpoint.
+          VITE_APPS_SCRIPT_URL: https://script.google.com/macros/s/AKfycbyc2K7EPOKcEI4uY9-luD__ZcKuotuz2LfoUUUhcbAWtolHUI3qe45JtbI7hCUDoY8aTQ/exec
           VITE_GOOGLE_CLIENT_ID: ${{ vars.VITE_GOOGLE_CLIENT_ID }}
           VITE_QUALITY_TURNSTILE_SITE_KEY: ${{ vars.VITE_QUALITY_TURNSTILE_SITE_KEY }}
 

@@ -1,11 +1,17 @@
 name: Deploy quality-report Cloud Functions (manual)
 on:
   workflow_dispatch:
+    inputs:
+      use_verified_hosting_route:
+        type: boolean
+        default: false
+        description: Use the Shapiro route from this exact live Hosting build after approved cutover
 permissions:
   contents: read
   id-token: write
 jobs:
   deploy-quality-backend:
+    if: github.ref == 'refs/heads/main' && github.repository == 'Yatlow/fermentors'
     # Deliberately manual: installing the authorized Apps Script worker is a prerequisite.
     runs-on: ubuntu-latest
     environment: production
@@ -32,11 +38,26 @@ jobs:
         env:
           HOSTS: ${{ vars.QUALITY_ALLOWED_HOSTS }}
           SCRIPT_URL: ${{ vars.QUALITY_APPS_SCRIPT_URL }}
+          USE_LIVE_ROUTE: ${{ inputs.use_verified_hosting_route }}
         run: |
           HOSTS="${HOSTS:-fermenter-dashboard-bada3.web.app,fermenter-dashboard-bada3.firebaseapp.com}"
           HOSTS="${HOSTS},fermenter-dashboard-bada3--pr252-feature-public-quali-r1p21j2p.web.app"
+          if [[ "$USE_LIVE_ROUTE" == true ]]; then
+            SCRIPT_URL="$(node --input-type=module <<'NODE'
+          import {readFileSync} from 'node:fs';
+          const r = await fetch('https://fermenter-dashboard-bada3.web.app/app-version.json',
+            {redirect:'error',signal:AbortSignal.timeout(15000)});
+          if (!r.ok || (await r.json()).version !== process.env.GITHUB_SHA) {
+            throw Error('This commit is not the active Hosting release');
+          }
+          const route=readFileSync('src/config/runtimeConfig.ts','utf8').match(/https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec/g);
+          if (route?.length!==1) throw Error('Expected exactly one Apps Script URL');
+          console.log(route[0]);
+          NODE
+            )"
+          fi
           test -n "$SCRIPT_URL" || { echo "::error::Missing QUALITY_APPS_SCRIPT_URL"; exit 1; }
-          case "$SCRIPT_URL" in https://script.google.com/macros/s/*/exec) ;; *) echo "::error::Invalid Apps Script URL"; exit 1;; esac
+          case "$SCRIPT_URL" in https://script.google.com/macros/s/AKfycbyc2K7EPOKcEI4uY9-luD__ZcKuotuz2LfoUUUhcbAWtolHUI3qe45JtbI7hCUDoY8aTQ/exec) ;; *) echo "::error::QUALITY_APPS_SCRIPT_URL is not the approved Shapiro Web App version"; exit 1;; esac
           {
             printf 'QUALITY_APPS_SCRIPT_URL=%s\n' "$SCRIPT_URL"
             printf 'QUALITY_ALLOWED_HOSTS=%s\n' "$HOSTS"
@@ -50,10 +71,8 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          # --force configures the artifact cleanup policy in non-interactive CI (quality-reports codebase only).
-          # At cutover Firebase also removes the two retired scheduler-backed
-          # functions. Ensure the CI service account has cloudscheduler.jobs.delete.
-          npx --yes firebase-tools deploy --only functions:quality-reports --project fermenter-dashboard-bada3 --non-interactive --force 2>&1 | tee "$RUNNER_TEMP/quality-functions-deploy.log"
+          # Only change the public intake. Do not force removals of other functions or schedulers.
+          npx --yes firebase-tools deploy --only functions:quality-reports:qualityReport --project fermenter-dashboard-bada3 --non-interactive 2>&1 | tee "$RUNNER_TEMP/quality-functions-deploy.log"
       - name: Diagnose failed Cloud Build operations
         if: ${{ failure() && steps.deploy-functions.outcome == 'failure' }}
         shell: bash

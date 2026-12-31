@@ -21,7 +21,7 @@ export const runtimeConfig = {
   },
   appsScriptUrl: env(
     "VITE_APPS_SCRIPT_URL",
-    "https://script.google.com/macros/s/AKfycbzSq8vnL_P9DOkiXluKReSUNFILqlRkK-WxnPC_Q0BNt23rFHbLpRlkvPudbqElqw5h/exec",
+    "https://script.google.com/macros/s/AKfycbyc2K7EPOKcEI4uY9-luD__ZcKuotuz2LfoUUUhcbAWtolHUI3qe45JtbI7hCUDoY8aTQ/exec",
   ),
   googleClientId: env(
     "VITE_GOOGLE_CLIENT_ID",
