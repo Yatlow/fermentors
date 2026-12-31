@@ -1,0 +1,66 @@
+name: Publish Shapiro Web Apps (staging only)
+# One-off approved staging publication. No production service points here.
+on:
+  push:
+    branches: [migration/shapiro-ci-prep]
+    paths:
+      - ".github/workflows/shapiro-staging-webapp.yml"
+permissions:
+  contents: read
+concurrency:
+  group: shapiro-staging-webapp-publish
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'Yatlow/fermentors' && github.ref == 'refs/heads/migration/shapiro-ci-prep' && github.event.head_commit.message == 'Publish isolated Shapiro Web Apps [shapiro-stage-webapp]'
+    runs-on: ubuntu-latest
+    environment: shapiro-staging
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install clasp
+        run: npm install --global @google/clasp@3.4.1
+      - name: Update only the two new versioned Web Apps
+        shell: bash
+        env:
+          CLASPRC_SHAPIRO_JSON: ${{ secrets.CLASPRC_SHAPIRO_JSON }}
+        run: |
+          set -euo pipefail
+          test -n "${CLASPRC_SHAPIRO_JSON:-}" || { echo '::error::Missing staging auth'; exit 1; }
+          umask 077
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          auth="$work/.clasprc.json"
+          printf '%s' "$CLASPRC_SHAPIRO_JSON" > "$auth"
+          unset CLASPRC_SHAPIRO_JSON
+          chmod 600 "$auth"
+          clasp --auth "$auth" --json show-authorized-user > "$work/user.json"
+          node - "$work/user.json" <<'NODE'
+          const fs = require('node:fs');
+          const user = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+          if (!user.loggedIn || String(user.email || '').toLowerCase() !== 'app@shapirobeer.co.il') {
+            throw new Error('Wrong Google account; refusing stage deployment');
+          }
+          NODE
+          publish() {
+            local name="$1" script="$2" deployment="$3"
+            local dir="$work/$name"
+            mkdir "$dir"
+            printf '{"scriptId":"%s","rootDir":"."}\n' "$script" > "$dir/.clasp.json"
+            (
+              cd "$dir"
+              clasp --auth "$auth" --json list-deployments "$script" > metadata.json
+              node - metadata.json "$deployment" <<'NODE'
+          const fs = require('node:fs');
+          const info = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+          if (!Array.isArray(info) || !info.some(x => x.deploymentId === process.argv[3] && Number(x.versionNumber) > 0)) {
+            throw new Error('Exact existing staging deployment ID missing');
+          }
+          NODE
+              clasp --auth "$auth" deploy --deploymentId "$deployment" --description "Shapiro staging ${GITHUB_SHA::7}"
+            )
+          }
+          publish main 1gMoMFhhvszpAuFYJw_rDP2UOpqbGBYXvt6GngHOFEe9Va_L_j139GIaV AKfycbyc2K7EPOKcEI4uY9-luD__ZcKuotuz2LfoUUUhcbAWtolHUI3qe45JtbI7hCUDoY8aTQ
+          publish listener 17Wpcc-MkSoiZ3Y2NFg3R-3RDib2mDK6lxuAsEovLxROxFb_O4WKI96BH AKfycbxdldUogDSqjUM_Ojg-lEw_7sYOh2ofhQe7VbOdYb7869WffTpTWGo3hBtCjpgZcN6d
+          echo 'Two Shapiro staging versioned Web Apps updated. No production URL/trigger/Firebase config touched.'

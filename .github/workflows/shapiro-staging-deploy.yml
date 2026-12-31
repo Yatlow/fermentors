@@ -1,0 +1,104 @@
+name: Shapiro Apps Script staging (isolated)
+# One-off staging HEAD sync requires a deliberate commit marker, exact branch and passed tests.
+on:
+  push:
+    branches: [migration/shapiro-ci-prep]
+    paths:
+      - ".github/workflows/shapiro-staging-deploy.yml"
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Operation
+        type: choice
+        required: true
+        options: [validate, push-staging-head]
+        default: validate
+      confirmation:
+        description: Type SHAPIRO_STAGING_ONLY to push HEAD
+        required: false
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: shapiro-apps-script-staging
+  cancel-in-progress: false
+jobs:
+  staging:
+    if: github.repository == 'Yatlow/fermentors' && github.ref == 'refs/heads/migration/shapiro-ci-prep'
+    runs-on: ubuntu-latest
+    environment: shapiro-staging
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Compile shared runtime and run tests
+        run: |
+          npm ci
+          npx --yes esbuild src/SERVICES/planning/shipmentDecisionPicking.ts --bundle --platform=neutral --format=iife --global-name=SharedShipmentPicking --target=es2020 --outfile=server/sharedShipmentPicking.generated.js
+          for file in server/*.js cellar-listener/*.js; do node --check "$file"; done
+          node .github/scripts/validate-apps-script-runtime.mjs
+          node --test scripts/test-sheet-sync-outbox.mjs
+      - name: Check explicit staging operation
+        env:
+          OPERATION: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[shapiro-stage-head]') && 'push-staging-head' || inputs.operation || 'validate' }}
+          CONFIRMATION: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[shapiro-stage-head]') && 'SHAPIRO_STAGING_ONLY' || inputs.confirmation || '' }}
+        run: |
+          set -euo pipefail
+          case "$OPERATION" in
+            validate) echo 'Read-only checks requested.' ;;
+            push-staging-head)
+              test "$CONFIRMATION" = 'SHAPIRO_STAGING_ONLY' || { echo '::error::Explicit confirmation is required'; exit 1; }
+              ;;
+            *) exit 1 ;;
+          esac
+      - name: Install clasp
+        run: npm install --global @google/clasp@3.4.1
+      - name: Inspect new projects; optional staging HEAD push
+        shell: bash
+        env:
+          CLASPRC_SHAPIRO_JSON: ${{ secrets.CLASPRC_SHAPIRO_JSON }}
+          OPERATION: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[shapiro-stage-head]') && 'push-staging-head' || inputs.operation || 'validate' }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "${CLASPRC_SHAPIRO_JSON:-}" || { echo '::error::Missing staging credential'; exit 1; }
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          auth="$work/.clasprc.json"
+          printf '%s' "$CLASPRC_SHAPIRO_JSON" > "$auth"
+          unset CLASPRC_SHAPIRO_JSON
+          chmod 600 "$auth"
+          clasp --auth "$auth" --json show-authorized-user > "$work/account.json"
+          node - "$work/account.json" <<'NODE'
+          const fs = require('node:fs');
+          const user = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+          if (!user.loggedIn || String(user.email || '').toLowerCase() !== 'app@shapirobeer.co.il') {
+            throw new Error('Wrong Google account: refusing all operations');
+          }
+          console.log('Authenticated brewery account.');
+          NODE
+          prepare() {
+            local name="$1" id="$2"
+            mkdir "$work/$name"
+            cp -a "$name"/. "$work/$name/"
+            printf '{"scriptId":"%s","rootDir":"."}\n' "$id" > "$work/$name/.clasp.json"
+          }
+          prepare server 1gMoMFhhvszpAuFYJw_rDP2UOpqbGBYXvt6GngHOFEe9Va_L_j139GIaV
+          prepare cellar-listener 17Wpcc-MkSoiZ3Y2NFg3R-3RDib2mDK6lxuAsEovLxROxFb_O4WKI96BH
+          for name in server cellar-listener; do
+            (
+              cd "$work/$name"
+              clasp --auth "$auth" --json list-deployments > "$work/$name-deployments.json"
+              node - "$work/$name-deployments.json" <<'NODE'
+          const fs = require('node:fs');
+          const deployments = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+          if (!Array.isArray(deployments) || !deployments.length) throw new Error('No staging deployments');
+          console.log('Staging deployment metadata verified.');
+          NODE
+              if [ "$OPERATION" = 'push-staging-head' ]; then
+                clasp --auth "$auth" push --force
+              fi
+            )
+          done
+          echo 'No versioned Web App, trigger, production project or Firebase endpoint changed.'

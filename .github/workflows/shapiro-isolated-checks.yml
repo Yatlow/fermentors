@@ -1,0 +1,70 @@
+name: Shapiro isolated write tests
+on:
+  push:
+    branches: [migration/shapiro-ci-prep]
+    paths:
+      - '.github/workflows/shapiro-isolated-checks.yml'
+      - '.github/scripts/shapiro-sheet-check.mjs'
+      - 'scripts/shapiro/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: shapiro-isolated-tests
+  cancel-in-progress: false
+jobs:
+  spreadsheet:
+    if: github.repository == 'Yatlow/fermentors' && github.ref == 'refs/heads/migration/shapiro-ci-prep'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    environment: shapiro-staging
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Generate synthetic write requests in a local Apps Script simulation
+        run: |
+          node --input-type=module -e "
+            import {syntheticMeasurements} from './scripts/shapiro/synthetic-measurements.mjs';
+            console.log(JSON.stringify(syntheticMeasurements()));
+          " > "$RUNNER_TEMP/synthetic.json"
+          npm install --global @google/clasp@3.4.1
+      - name: Exercise only a fresh private spreadsheet under the staging account
+        env:
+          CLASPRC_SHAPIRO_JSON: ${{ secrets.CLASPRC_SHAPIRO_JSON }}
+        run: |
+          set -euo pipefail
+          umask 077
+          auth="$(mktemp)"
+          trap 'rm -f "$auth" "$RUNNER_TEMP/synthetic.json"' EXIT
+          test -n "$CLASPRC_SHAPIRO_JSON"
+          printf '%s' "$CLASPRC_SHAPIRO_JSON" > "$auth"
+          unset CLASPRC_SHAPIRO_JSON
+          node .github/scripts/shapiro-sheet-check.mjs "$(npm root -g)" "$auth" "$RUNNER_TEMP/synthetic.json"
+
+  rehearsal:
+    if: github.repository == 'Yatlow/fermentors' && github.ref == 'refs/heads/migration/shapiro-ci-prep'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Verify both workers and the quality module
+        run: node --test scripts/test-sheet-sync-outbox.mjs functions/tests/*.test.mjs
+      - name: Run recovery, routing, planning, access and duplicate tests in disposable Firebase emulators
+        run: |
+          npm ci --ignore-scripts
+          npm install --ignore-scripts --no-save @firebase/rules-unit-testing@5
+          npx --yes firebase-tools@16.0.1 emulators:exec --only firestore --project demo-fermentors "node --test scripts/shapiro/test-rehearsal.mjs && node scripts/test-firestore-planning-rules.mjs"
+          npx --yes firebase-tools@16.0.1 emulators:exec --only firestore --project sheet-sync-integration-test "node --test scripts/test-sheet-sync-firestore-emulator.mjs"
