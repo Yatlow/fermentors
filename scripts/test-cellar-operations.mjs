@@ -84,9 +84,113 @@ test("blank print form renders exactly 18 tanks and seven paired measurement/ope
 test("history and manual completion remain separate from today's KPI analysis", () => {
     const dashboard = read("../src/components/dashboard/HealthDashboard.tsx");
     assert.match(dashboard, /historyDate && <CellarActionHistory/);
-    assert.match(dashboard, /setScheduledCellarRecommendationStatus\(row.id, "completed"\)/);
+    assert.match(dashboard, /completeScheduledFreeform\(row, tank\)/);
     assert.match(dashboard, /analysis.analyzedDay === calendarDay \? analysis.completedActions/);
     const history = read("../src/SERVICES/cellering/cellarActionHistory.ts");
     assert.match(history, /where\(documentId\(\), ">=", day\)/);
     assert.doesNotMatch(history, /setDoc|updateDoc|deleteDoc/);
+});
+
+const { cellarHistoryMinDate, cellarHistoryDateError } = await pure("../src/SERVICES/cellering/cellarHistoryDatePolicy.ts");
+test("history range validates mobile picker values and rollover, including invalid dates", () => {
+    assert.equal(cellarHistoryMinDate("2026-12-31"), "2026-12-01");
+    assert.equal(cellarHistoryDateError("2026-12-01", "2026-12-31"), "");
+    assert.equal(cellarHistoryDateError("2026-12-31", "2026-12-31"), "");
+    assert.match(cellarHistoryDateError("2026-11-30", "2026-12-31"), /30 ימים/);
+    assert.match(cellarHistoryDateError("2027-01-01", "2026-12-31"), /30 ימים/);
+    assert.match(cellarHistoryDateError("2026-02-30", "2026-03-01"), /תאריך תקין/);
+    assert.match(cellarHistoryDateError("2026-12-01", "2027-01-01"), /30 ימים/);
+    const dashboard = read("../src/components/dashboard/HealthDashboard.tsx");
+    assert.match(dashboard, /setHistoryError\(error\)/);
+    assert.match(dashboard, /if \(!error\) setHistoryDate/);
+    assert.match(dashboard, /historyError && <div role="alert">/);
+});
+
+const atomic = await pure("../src/SERVICES/getAndPost/pushCurrentDataToFirestore.ts", `
+const db = {};
+const auth = { currentUser: { uid: "test-user", email: "test@example.test" } };
+const doc = (_db, ...parts) => parts.join("/");
+const serverTimestamp = () => "server-time";
+let records = new Map();
+let queue = Promise.resolve();
+let failCommit = false;
+let optimistic = [];
+export function reset(row, tank, fail = false) {
+    records = new Map([["scheduledCellarRecommendations/decision", row], ["fermentors/tank-doc", tank]]);
+    optimistic = [];
+    failCommit = fail;
+}
+export function snapshot() { return { records: Object.fromEntries(records), optimistic }; }
+const applyOptimisticMeasurementUpdate = (batch, measurement) => optimistic.push({batch, measurement});
+const runTransaction = (_db, fn) => {
+    // Serialize competing clients at commit, modeling Firestore's conflict retry.
+    const pending = queue.then(async () => {
+        const writes = [];
+        const result = await fn({
+            get: async ref => ({data: () => records.get(ref)}),
+            set: (ref, value, options) => writes.push([ref, value, Boolean(options?.merge)]),
+            update: (ref, value) => writes.push([ref, value, true]),
+        });
+        if (failCommit) throw new Error("commit failed");
+        for (const [ref, value, merge] of writes) {
+            const old = records.get(ref) ?? {};
+            records.set(ref, merge ? {...old, ...value, ...(value.currentData ? {currentData: {...old.currentData, ...value.currentData}} : {})} : value);
+        }
+        return result;
+    });
+    queue = pending.catch(() => {});
+    return pending;
+};
+`);
+const reading = { id: "2026-12-31_0935", tankId: "tank-doc", tankNumber: 8, batchNumber: "#1634", sheetUrl: "https://example.test/sheet", notes: "בוצע: בדיקת אטימות הברז" };
+const recommendation = { id: "decision", resolvedDate: "2026-12-31" };
+const scheduled = { actionType: "other", status: "active", dueDate: "2026-12-30", tankNumber: "8", batchNumber: "1634", note: "בדיקת אטימות הברז" };
+const liveTank = { tankNumber: 8, batchNumber: "1634", sheetUrl: reading.sheetUrl, currentData: {temp: 2, pressure: 0.7} };
+test("two devices completing one free-text instruction enqueue only one durable report", async () => {
+    atomic.reset(scheduled, liveTank);
+    const results = await Promise.all(["job-1", "job-2"].map(id =>
+        atomic.persistScheduledFreeformReading(reading, id, recommendation)));
+    assert.deepEqual(results, [true, false]);
+    const state = atomic.snapshot();
+    assert.equal(state.records["scheduledCellarRecommendations/decision"].status, "completed");
+    assert.equal(state.records["scheduledCellarRecommendations/decision"].resolvedDate, recommendation.resolvedDate);
+    assert.equal(Object.keys(state.records).filter(ref => ref.startsWith("sheetSyncJobs/")).length, 1);
+    const job = state.records["sheetSyncJobs/job-1"];
+    assert.equal(job.action, "addFermentationMeasurements");
+    assert.equal(job.state, "pending");
+    assert.equal(JSON.parse(job.readingsJson)[0].notes, reading.notes);
+    assert.equal(JSON.parse(job.readingsJson)[0].batchNumber, reading.batchNumber);
+    assert.equal(state.records["fermentors/tank-doc"].currentData.temp, 2);
+    assert.equal(state.records["fermentors/tank-doc"].currentData.pressure, 0.7);
+    assert.equal(state.records["fermentors/tank-doc"].currentData.notes, reading.notes);
+    assert.equal(state.optimistic.length, 1);
+    assert.equal(state.optimistic[0].measurement.notes, reading.notes);
+});
+
+test("a failed transaction or stale tank does not mark an instruction complete", async () => {
+    atomic.reset(scheduled, liveTank, true);
+    await assert.rejects(atomic.persistScheduledFreeformReading(reading, "failed", recommendation), /commit failed/);
+    assert.equal(atomic.snapshot().records["scheduledCellarRecommendations/decision"].status, "active");
+    assert.equal(atomic.snapshot().records["sheetSyncJobs/failed"], undefined);
+    atomic.reset(scheduled, {...liveTank, batchNumber: "1635"});
+    await assert.rejects(atomic.persistScheduledFreeformReading(reading, "stale", recommendation), /המיכל או האצווה השתנו/);
+    assert.equal(atomic.snapshot().records["scheduledCellarRecommendations/decision"].status, "active");
+    assert.equal(atomic.snapshot().records["sheetSyncJobs/stale"], undefined);
+    atomic.reset({...scheduled, status: "cancelled"}, liveTank);
+    await assert.rejects(atomic.persistScheduledFreeformReading(reading, "cancelled", recommendation), /בוטלה/);
+});
+
+test("free-text completion uses the same report path from the dashboard and tank panel, and retries do not call Sheets again", async () => {
+    const service = read("../src/SERVICES/cellering/completeScheduledFreeform.ts");
+    const panel = read("../src/components/dashboard/ScheduledCellarRecommendationsPanel.tsx");
+    assert.match(panel, /completeScheduledFreeform\(row, tank\)/);
+    assert.match(service, /notes: scheduledFreeformNote\(row.note\)/);
+    assert.match(service, /writeReadingsToSheets\(\[reading\], \{ scheduledFreeform:/);
+    const writer = await pure("../src/SERVICES/getAndPost/writeReadingToSheets.ts", `
+const createAppsScriptRequestId = () => "no-duplicate";
+const persistScheduledFreeformReading = async () => false;
+const callAppsScriptPost = () => { throw new Error("duplicate Sheet write"); };
+`);
+    const results = await writer.writeReadingsToSheets([reading], { scheduledFreeform: recommendation });
+    assert.equal(results[0].success, true);
 });
