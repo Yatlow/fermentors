@@ -17,6 +17,8 @@ import { bottomCarbonationRecommendation } from "../../SERVICES/cellering/bottom
 import { cellarRecommendationTitle, cellarIgnoredActionTitle, type CellarTitleVariant } from "../../SERVICES/dashboard/cellarRecommendationTitles";
 import { hasActualCooling } from "../../SERVICES/cellering/neglectAfterCooling";
 import { isCompletedYeastDrop } from "../../SERVICES/cellering/coolingYeastTiming";
+import { cellarHistoryDateError, cellarHistoryMinDate } from "../../SERVICES/cellering/cellarHistoryDatePolicy";
+import { completeScheduledFreeform } from "../../SERVICES/cellering/completeScheduledFreeform";
 import { completedCellarMeasurementDetails } from "../../SERVICES/cellering/completedCellarMeasurementDetails";
 import {
     getMeasurementsByBatch,
@@ -262,10 +264,11 @@ export default function HealthDashboard({ brews, specs, recommendationsOnly = fa
     );
     const [ignoreSavingId, setIgnoreSavingId] = useState<string | null>(null);
     const [actionError, setActionError] = useState("");
-    const [historyDate, setHistoryDate] = useState("");
-    const oldestHistoryDate = new Date(calendarDay + "T12:00:00");
-    oldestHistoryDate.setDate(oldestHistoryDate.getDate() - 30);
-    const historyMin = localDateKey(oldestHistoryDate);
+    const [requestedHistoryDate, setHistoryDate] = useState("");
+    const [historyError, setHistoryError] = useState("");
+    const historyMin = cellarHistoryMinDate(calendarDay);
+    // A previously selected date can also leave the range at midnight.
+    const historyDate = cellarHistoryDateError(requestedHistoryDate, calendarDay) ? "" : requestedHistoryDate;
     // Per-day, per-session operator opt-in. This is not a Firestore manual
     // ignore and never changes the underlying weekend recommendation rule.
     const [restoredAutoIds, setRestoredAutoIds] = useState<Set<string>>(() => {
@@ -1310,10 +1313,11 @@ export default function HealthDashboard({ brews, specs, recommendationsOnly = fa
         setActionError("");
         setIgnoreSavingId(savingId);
         try {
-            await setScheduledCellarRecommendationStatus(row.id, "completed");
+            const tank = brews.find(item => String(item.tankNumber) === String(row.tankNumber));
+            await completeScheduledFreeform(row, tank);
         } catch (error) {
             console.error("Failed completing free-form cellar action:", error);
-            setActionError("סימון הביצוע נכשל. נסה שוב.");
+            setActionError(error instanceof Error ? error.message : "שמירת דיווח הביצוע נכשלה. נסה שוב.");
         } finally {
             setIgnoreSavingId(null);
         }
@@ -1467,13 +1471,17 @@ export default function HealthDashboard({ brews, specs, recommendationsOnly = fa
                         <label style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
                             <strong>פעולות שבוצעו</strong>
                             <input type="date" aria-label="תאריך פעולות שבוצעו" min={historyMin} max={calendarDay}
+                                aria-describedby="cellar-history-range" aria-invalid={Boolean(historyError)}
                                 value={historyDate || calendarDay} onChange={event => {
                                     const value = event.target.value;
-                                    if (!value || value === calendarDay) setHistoryDate("");
-                                    else if (value >= historyMin && value < calendarDay) setHistoryDate(value);
+                                    const error = cellarHistoryDateError(value, calendarDay);
+                                    setHistoryError(error);
+                                    if (!error) setHistoryDate(!value || value === calendarDay ? "" : value);
                                 }} />
-                            {historyDate && <button type="button" className="health-restore-button" onClick={() => setHistoryDate("")}>היום</button>}
+                            {(historyDate || historyError) && <button type="button" className="health-restore-button" onClick={() => { setHistoryDate(""); setHistoryError(""); }}>היום</button>}
                         </label>
+                        <small id="cellar-history-range">ניתן לצפות בפעולות מהיום ועד 30 ימים אחורה.</small>
+                        {historyError && <div role="alert">{historyError}</div>}
                         {historyDate && <CellarActionHistory key={historyDate} day={historyDate} brews={brews} />}
                     </section>}
                     {actionError && <div role="alert">{actionError}</div>}

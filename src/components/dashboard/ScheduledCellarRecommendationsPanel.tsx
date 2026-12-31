@@ -1,4 +1,6 @@
 import { useMemo, useState } from "react";
+import type { Fermentor } from "../../App";
+import { completeScheduledFreeform } from "../../SERVICES/cellering/completeScheduledFreeform";
 import {
   createScheduledCellarRecommendation,
   scheduledActionLabel,
@@ -28,6 +30,7 @@ export type PressureDecisionCandidate = {
 };
 
 type Props = {
+  tank: Fermentor;
   tankNumber: string | number;
   batchNumber: string | number;
   rows: ScheduledCellarRecommendation[];
@@ -48,6 +51,7 @@ function displayDate(value: string): string {
 }
 
 export default function ScheduledCellarRecommendationsPanel({
+  tank,
   tankNumber,
   batchNumber,
   rows,
@@ -213,8 +217,10 @@ export default function ScheduledCellarRecommendationsPanel({
     setSaving(true);
     setMessage("");
     try {
-      await setScheduledCellarRecommendationStatus(id, "completed");
-      setMessage("ההוראה סומנה כבוצעה");
+      const row = rows.find(item => item.id === id);
+      if (!row) throw new Error("ההוראה כבר אינה זמינה");
+      const result = await completeScheduledFreeform(row, tank);
+      setMessage(result === "preview" ? "ההוראה סומנה כבוצעה בתצוגת הבדיקה" : "הביצוע נשמר ונשלח לסנכרון עם גיליון האצווה");
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "סימון ההוראה כבוצעה נכשל");
     } finally {
