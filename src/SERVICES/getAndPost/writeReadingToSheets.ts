@@ -6,7 +6,7 @@ import {
     createAppsScriptRequestId,
     type AppsScriptEnvelope,
 } from "./appsScriptClient";
-import { pushCurrentDataToFirestore } from "./pushCurrentDataToFirestore";
+import { persistScheduledFreeformReading, pushCurrentDataToFirestore } from "./pushCurrentDataToFirestore";
 
 export type writeReadingResult = {
     success: boolean;
@@ -169,8 +169,11 @@ async function syncPackagingInfoInParallel(readings: ReadingToSend[]): Promise<v
 }
 
 export async function writeReadingsToSheets(
-    readings: ReadingToSend[]
+    readings: ReadingToSend[],
+    options: { scheduledFreeform?: { id: string; resolvedDate: string } } = {},
 ): Promise<writeReadingResult[]> {
+    if (options.scheduledFreeform && (readings.length !== 1 || isPullRequestPreview()))
+        throw new Error("Free-form completion requires one production reading");
     const durableMeasurementBatch = readings.length > 0;
     // Capture pressure reporting time before async persistence or Sheet retries.
     // A later measurement supersedes an earlier action; not vice versa.
@@ -186,17 +189,18 @@ export async function writeReadingsToSheets(
     // Every cellar/packaging measurement is committed to Firestore together with a
     // durable outbox job before the Sheet side effect starts. The UI stays fast,
     // and closing Safari or losing connectivity cannot abandon the Sheet write.
-    const optimisticFirestorePromise = persistFirestoreState(
-        readings,
-        durableMeasurementBatch,
-        requestId
-    );
+    const optimisticFirestorePromise = options.scheduledFreeform
+        ? persistScheduledFreeformReading(readings[0], requestId, options.scheduledFreeform)
+        : persistFirestoreState(readings, durableMeasurementBatch, requestId);
 
     if (durableMeasurementBatch) {
         // Make Firestore + outbox durable BEFORE the side effect starts. This
         // avoids the inverse partial state where Sheets succeeds but Firestore
         // failed to record either the action or its recovery job.
-        await optimisticFirestorePromise;
+        const saved = await optimisticFirestorePromise;
+        // A second device or a retry already completed the same decision.
+        // Do not start another Sheet write or another outbox job.
+        if (saved === false) return readings.map(reading => ({ success: true, tankId: reading.tankId }));
 
         const sheetPromise = callAppsScriptPost<AppsScriptEnvelope<writeReadingResult[]>>({
             action: "addFermentationMeasurements",

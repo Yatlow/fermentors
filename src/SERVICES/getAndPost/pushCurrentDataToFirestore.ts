@@ -244,6 +244,92 @@ async function reconcileConfirmedReadings(
     applied.forEach(({ batchId, measurement }) => upsertMeasurementInCache(batchId, measurement));
 }
 
+function sheetSyncJobData(readings: ReadingLike[], requestId: string) {
+    const user = auth.currentUser;
+    if (!user?.email) throw new Error("אין משתמש מחובר. יש להתחבר מחדש.");
+
+    if (!requestId) throw new Error("Missing Sheet sync requestId");
+
+    const uniqueTanks = [...new Set(readings.map(reading => String(reading.tankNumber ?? reading.tankId)).filter(Boolean))];
+    const uniqueBatches = [...new Set(readings.map(reading => String(reading.batchNumber ?? "")).filter(Boolean))];
+    const operationTypes = [...new Set(readings.map(reading => {
+        if (hasValue(reading.kegs) || hasValue(reading.crates) || reading.isEmpty !== undefined) return "אריזה";
+        if (hasValue(reading.carbonation)) return "בדיקת גיזוז";
+        if (hasValue(reading.plato) || hasValue(reading.pH)) return "פלאטו / pH";
+        if (hasValue(reading.pressureAfterAction)) return "שינוי לחץ / לחץ אחרי פעולה";
+        if (hasValue(reading.temp) || hasValue(reading.pressure)) return "טמפרטורה / לחץ";
+        if (hasValue(reading.notes)) return "פעולת סלרינג";
+        return "מדידה";
+    }))];
+    return {
+        requestId,
+        action: "addFermentationMeasurements",
+        tankNumber: uniqueTanks.length === 1 ? uniqueTanks[0] : null,
+        batchNumber: uniqueBatches.length === 1 ? uniqueBatches[0] : null,
+        tankNumbers: uniqueTanks,
+        operationType: operationTypes.join(" + "),
+        ownerUid: user.uid,
+        ownerEmail: user.email,
+        state: "pending",
+        attempts: 0,
+        readingsJson: sheetOutboxPayload(readings),
+        createdAt: serverTimestamp(),
+    };
+}
+
+/** Manual free-text completion is a single transaction with the same
+ * durable Sheet outbox used by normal action reporting. Two devices cannot
+ * enqueue the same scheduled recommendation or settle it without its report. */
+export async function persistScheduledFreeformReading(
+    reading: ReadingLike,
+    requestId: string,
+    recommendation: { id: string; resolvedDate: string },
+): Promise<boolean> {
+    if (!recommendation.id || !reading.id || !reading.notes ||
+        !reading.batchNumber || !reading.tankNumber || !reading.sheetUrl)
+        throw new Error("חסרים פרטים לדיווח הביצוע");
+    const batchId = normalizeBatchId(String(reading.batchNumber));
+    const rowRef = doc(db, "scheduledCellarRecommendations", recommendation.id);
+    const tankRef = doc(db, "fermentors", reading.tankId);
+    const jobRef = doc(db, "sheetSyncJobs", requestId);
+    const saved = await runTransaction(db, async transaction => {
+        const row = (await transaction.get(rowRef)).data();
+        if (!row || row.actionType !== "other") throw new Error("ההוראה אינה זמינה");
+        // A retry following a successful but unacknowledged commit is a no-op.
+        if (row.status === "completed") return false;
+        if (row.status !== "active" || !row.dueDate || row.dueDate > recommendation.resolvedDate)
+            throw new Error("ההוראה בוטלה או שמועד הביצוע טרם הגיע");
+        if (normalizeBatchId(String(row.batchNumber ?? "")) !== batchId ||
+            String(row.tankNumber) !== String(reading.tankNumber) ||
+            !String(row.note ?? "").trim() ||
+            reading.notes !== `בוצע: ${String(row.note).trim()}`)
+            throw new Error("ההוראה השתנתה. יש לרענן ולבדוק לפני הדיווח");
+        const tank = (await transaction.get(tankRef)).data();
+        if (!tank || normalizeBatchId(String(tank.batchNumber ?? "")) !== batchId ||
+            String(tank.tankNumber) !== String(reading.tankNumber) ||
+            tank.sheetUrl !== reading.sheetUrl)
+            throw new Error("המיכל או האצווה השתנו. יש לרענן ולבדוק.");
+        transaction.set(tankRef, {
+            currentData: { notes: reading.notes },
+            lastChangeSource: "APP",
+            latestSheetSyncRequestId: requestId,
+        }, { merge: true });
+        transaction.set(jobRef, sheetSyncJobData([reading], requestId));
+        transaction.update(rowRef, {
+            status: "completed",
+            resolvedDate: recommendation.resolvedDate,
+            resolvedAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+        });
+        return true;
+    });
+    if (saved) {
+        const measurement = optimisticMeasurementFromReading(reading);
+        if (measurement) applyOptimisticMeasurementUpdate(batchId, measurement);
+    }
+    return saved;
+}
+
 export async function pushCurrentDataToFirestore(
     readings: ReadingLike[],
     options: PushCurrentDataOptions = {}
@@ -375,37 +461,8 @@ export async function pushCurrentDataToFirestore(
     });
 
     if (options.sheetSyncRequestId) {
-        const user = auth.currentUser;
-        if (!user?.email) throw new Error("אין משתמש מחובר. יש להתחבר מחדש.");
-
         const requestId = options.sheetSyncRequestId.trim();
-        if (!requestId) throw new Error("Missing Sheet sync requestId");
-
-        const uniqueTanks = [...new Set(readings.map(reading => String(reading.tankNumber ?? reading.tankId)).filter(Boolean))];
-        const uniqueBatches = [...new Set(readings.map(reading => String(reading.batchNumber ?? "")).filter(Boolean))];
-        const operationTypes = [...new Set(readings.map(reading => {
-            if (hasValue(reading.kegs) || hasValue(reading.crates) || reading.isEmpty !== undefined) return "אריזה";
-            if (hasValue(reading.carbonation)) return "בדיקת גיזוז";
-            if (hasValue(reading.plato) || hasValue(reading.pH)) return "פלאטו / pH";
-            if (hasValue(reading.pressureAfterAction)) return "שינוי לחץ / לחץ אחרי פעולה";
-            if (hasValue(reading.temp) || hasValue(reading.pressure)) return "טמפרטורה / לחץ";
-            if (hasValue(reading.notes)) return "פעולת סלרינג";
-            return "מדידה";
-        }))];
-        firestoreBatch.set(doc(db, "sheetSyncJobs", requestId), {
-            requestId,
-            action: "addFermentationMeasurements",
-            tankNumber: uniqueTanks.length === 1 ? uniqueTanks[0] : null,
-            batchNumber: uniqueBatches.length === 1 ? uniqueBatches[0] : null,
-            tankNumbers: uniqueTanks,
-            operationType: operationTypes.join(" + "),
-            ownerUid: user.uid,
-            ownerEmail: user.email,
-            state: "pending",
-            attempts: 0,
-            readingsJson: sheetOutboxPayload(readings),
-            createdAt: serverTimestamp(),
-        });
+        firestoreBatch.set(doc(db, "sheetSyncJobs", requestId), sheetSyncJobData(readings, requestId));
         writeCount += 1;
     }
 
