@@ -477,6 +477,7 @@ export default function FermentorInfoBox({
 
                 {tank.batchNumber && Number(tank.tankNumber) > 1 && (
                     <ScheduledCellarRecommendationsPanel
+                        tank={tank}
                         tankNumber={tank.tankNumber ?? tank.id}
                         batchNumber={tank.batchNumber}
                         rows={scheduledRecommendations}
